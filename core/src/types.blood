@@ -326,7 +326,10 @@ pub enum Op {
 
     // 0xFD prefixed: Wasm SIMD (v128 integer/bit ops for bloodkit.wasm)
     V128Load { align: u32, offset: u32 }
+    V128Load8Splat { align: u32, offset: u32 }
+    V128Load16Splat { align: u32, offset: u32 }
     V128Load32Splat { align: u32, offset: u32 }
+    V128Load64Splat { align: u32, offset: u32 }
     V128Store { align: u32, offset: u32 }
     V128Const { idx: u32 }
     I8x16Shuffle { idx: u32 }
@@ -364,6 +367,7 @@ pub enum Op {
     V128AnyTrue
     V128Load64Lane { align: u32, offset: u32, lane: u8 }
     V128Store64Lane { align: u32, offset: u32, lane: u8 }
+    V128Load32Zero { align: u32, offset: u32 }
     V128Load64Zero { align: u32, offset: u32 }
     I8x16Neg
     I8x16AllTrue
@@ -387,12 +391,18 @@ pub enum Op {
     I16x8Sub
     I16x8Mul
     I32x4Shl
+    I32x4ShrS
     I32x4ShrU
     I32x4Add
+    I32x4Sub
     I32x4Mul
     I32x4DotI16x8S
     I64x2Shl
+    I64x2ShrS
+    I64x2ShrU
     I64x2Add
+    I64x2Sub
+    I64x2Mul
 }
 
 pub struct FuncBody {
