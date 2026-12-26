@@ -832,6 +832,16 @@ priv fn decode_simd_op(
         42 => Op.I8x16LeU
         43 => Op.I8x16GeS
         44 => Op.I8x16GeU
+        45 => Op.I16x8Eq
+        46 => Op.I16x8Ne
+        47 => Op.I16x8LtS
+        48 => Op.I16x8LtU
+        49 => Op.I16x8GtS
+        50 => Op.I16x8GtU
+        51 => Op.I16x8LeS
+        52 => Op.I16x8LeU
+        53 => Op.I16x8GeS
+        54 => Op.I16x8GeU
         65 => Op.F32x4Eq
         66 => Op.F32x4Ne
         67 => Op.F32x4Lt
@@ -917,6 +927,8 @@ priv fn decode_simd_op(
         119 => Op.I8x16MinU
         120 => Op.I8x16MaxS
         121 => Op.I8x16MaxU
+        135 => Op.I16x8ExtendLowI8x16S
+        136 => Op.I16x8ExtendHighI8x16S
         137 => Op.I16x8ExtendLowI8x16U
         138 => Op.I16x8ExtendHighI8x16U
         139 => Op.I16x8Shl
@@ -925,6 +937,10 @@ priv fn decode_simd_op(
         142 => Op.I16x8Add
         145 => Op.I16x8Sub
         149 => Op.I16x8Mul
+        167 => Op.I32x4ExtendLowI16x8S
+        168 => Op.I32x4ExtendHighI16x8S
+        169 => Op.I32x4ExtendLowI16x8U
+        170 => Op.I32x4ExtendHighI16x8U
         171 => Op.I32x4Shl
         172 => Op.I32x4ShrS
         173 => Op.I32x4ShrU
@@ -932,6 +948,10 @@ priv fn decode_simd_op(
         177 => Op.I32x4Sub
         181 => Op.I32x4Mul
         186 => Op.I32x4DotI16x8S
+        199 => Op.I64x2ExtendLowI32x4S
+        200 => Op.I64x2ExtendHighI32x4S
+        201 => Op.I64x2ExtendLowI32x4U
+        202 => Op.I64x2ExtendHighI32x4U
         203 => Op.I64x2Shl
         204 => Op.I64x2ShrS
         205 => Op.I64x2ShrU

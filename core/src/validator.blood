@@ -924,7 +924,13 @@ priv fn validate_func(f: FuncBody, ctx: ModuleContext) -> () fails { ValidationE
             Op.V128AnyTrue | Op.I8x16AllTrue | Op.I8x16Bitmask => {
                 v.check_unop(ValType.V128, ValType.I32)?
             }
-            Op.V128Not | Op.I8x16Neg | Op.I16x8ExtendLowI8x16U | Op.I16x8ExtendHighI8x16U
+            Op.V128Not | Op.I8x16Neg
+            | Op.I16x8ExtendLowI8x16S | Op.I16x8ExtendHighI8x16S
+            | Op.I16x8ExtendLowI8x16U | Op.I16x8ExtendHighI8x16U
+            | Op.I32x4ExtendLowI16x8S | Op.I32x4ExtendHighI16x8S
+            | Op.I32x4ExtendLowI16x8U | Op.I32x4ExtendHighI16x8U
+            | Op.I64x2ExtendLowI32x4S | Op.I64x2ExtendHighI32x4S
+            | Op.I64x2ExtendLowI32x4U | Op.I64x2ExtendHighI32x4U
             | Op.F32x4Abs | Op.F32x4Neg | Op.F32x4Sqrt
             | Op.F64x2Abs | Op.F64x2Neg | Op.F64x2Sqrt => {
                 v.check_unop(ValType.V128, ValType.V128)?
@@ -939,6 +945,9 @@ priv fn validate_func(f: FuncBody, ctx: ModuleContext) -> () fails { ValidationE
             | Op.I8x16Eq | Op.I8x16Ne | Op.I8x16LtS | Op.I8x16LtU
             | Op.I8x16GtS | Op.I8x16GtU | Op.I8x16LeS | Op.I8x16LeU
             | Op.I8x16GeS | Op.I8x16GeU
+            | Op.I16x8Eq | Op.I16x8Ne | Op.I16x8LtS | Op.I16x8LtU
+            | Op.I16x8GtS | Op.I16x8GtU | Op.I16x8LeS | Op.I16x8LeU
+            | Op.I16x8GeS | Op.I16x8GeU
             | Op.F32x4Eq | Op.F32x4Ne | Op.F32x4Lt | Op.F32x4Gt | Op.F32x4Le | Op.F32x4Ge
             | Op.F64x2Eq | Op.F64x2Ne | Op.F64x2Lt | Op.F64x2Gt | Op.F64x2Le | Op.F64x2Ge
             | Op.V128And | Op.V128Andnot | Op.V128Or | Op.V128Xor

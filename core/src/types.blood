@@ -364,6 +364,16 @@ pub enum Op {
     I8x16LeU
     I8x16GeS
     I8x16GeU
+    I16x8Eq
+    I16x8Ne
+    I16x8LtS
+    I16x8LtU
+    I16x8GtS
+    I16x8GtU
+    I16x8LeS
+    I16x8LeU
+    I16x8GeS
+    I16x8GeU
     F32x4Eq
     F32x4Ne
     F32x4Lt
@@ -411,6 +421,8 @@ pub enum Op {
     I8x16MinU
     I8x16MaxS
     I8x16MaxU
+    I16x8ExtendLowI8x16S
+    I16x8ExtendHighI8x16S
     I16x8ExtendLowI8x16U
     I16x8ExtendHighI8x16U
     I16x8Shl
@@ -419,6 +431,10 @@ pub enum Op {
     I16x8Add
     I16x8Sub
     I16x8Mul
+    I32x4ExtendLowI16x8S
+    I32x4ExtendHighI16x8S
+    I32x4ExtendLowI16x8U
+    I32x4ExtendHighI16x8U
     I32x4Shl
     I32x4ShrS
     I32x4ShrU
@@ -426,6 +442,10 @@ pub enum Op {
     I32x4Sub
     I32x4Mul
     I32x4DotI16x8S
+    I64x2ExtendLowI32x4S
+    I64x2ExtendHighI32x4S
+    I64x2ExtendLowI32x4U
+    I64x2ExtendHighI32x4U
     I64x2Shl
     I64x2ShrS
     I64x2ShrU
