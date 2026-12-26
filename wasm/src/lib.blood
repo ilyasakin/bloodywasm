@@ -1,5 +1,10 @@
 namespace bloodywasm.wasm
 
+@export("bloodywasm_abi_version")
+pub fn bloodywasm_abi_version() -> u32 {
+    1
+}
+
 @export("bloodywasm_run_json")
 pub fn bloodywasm_run_json(input: [u8], mut out: [u8]) -> i64 {
     let raw = try {
