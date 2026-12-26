@@ -1,0 +1,106 @@
+namespace bloodywasm
+
+@derive(std.Json)
+pub struct JsonVal {
+    kind: str
+    value: str
+}
+
+@derive(std.Json)
+pub struct RunRequest {
+    wasm_hex: str
+    export: str
+    args: Vec<JsonVal> = []
+    max_steps: u64 = 1000000
+}
+
+@derive(std.Json)
+pub struct RunResponse {
+    ok: bool
+    results: Vec<JsonVal> = []
+    trap_kind: str = ""
+    error: str = ""
+    steps: u64 = 0
+}
+
+pub fn run_json(raw: str) -> str {
+    let req = try {
+        std.json.decode<RunRequest>(raw)?
+    } catch {
+        std.json.Bad { .. } => {
+            return std.json.encode(RunResponse {
+                ok: false
+                trap_kind: "bad_request"
+                error: "invalid JSON request"
+            })
+        }
+    }
+    std.json.encode(run(req))
+}
+
+pub fn run(req: RunRequest) -> RunResponse {
+    let bytes = try {
+        decode_hex(req.wasm_hex)?
+    } catch {
+        DecodeError { message } => {
+            return RunResponse { ok: false, trap_kind: "decode_error", error: message }
+        }
+    }
+    let module = try {
+        decode_module(bytes)?
+    } catch {
+        DecodeError { message } => {
+            return RunResponse { ok: false, trap_kind: "decode_error", error: message }
+        }
+    }
+    let vals: Vec<Val> = []
+    for a in req.args {
+        if a.kind == "i32" {
+            let n = try {
+                std.num.parse_i64(a.value)?
+            } catch {
+                std.Malformed { .. } | std.Overflow { .. } => {
+                    return RunResponse { ok: false, trap_kind: "bad_arg", error: "bad i32 arg" }
+                }
+            }
+            vals.push(Val.I32 { v: u32_bits_to_i32((i64_to_u64_bits(n) & 0xFFFF_FFFF).to_u32()) })
+        } else if a.kind == "i64" {
+            let n = try {
+                std.num.parse_i64(a.value)?
+            } catch {
+                std.Malformed { .. } | std.Overflow { .. } => {
+                    return RunResponse { ok: false, trap_kind: "bad_arg", error: "bad i64 arg" }
+                }
+            }
+            vals.push(Val.I64 { v: n })
+        } else {
+            return RunResponse { ok: false, trap_kind: "bad_arg", error: "unsupported arg kind: ${a.kind}" }
+        }
+    }
+    let inst = try {
+        Instance.instantiate(module, req.max_steps)?
+    } catch {
+        Trap { kind, message } => {
+            return RunResponse { ok: false, trap_kind: kind, error: message }
+        }
+    }
+    let out = try {
+        inst.invoke(req.export, vals)?
+    } catch {
+        Trap { kind, message } => {
+            return RunResponse { ok: false, trap_kind: kind, error: message, steps: inst.steps }
+        }
+    }
+    let json_out: Vec<JsonVal> = []
+    for v in out {
+        match v {
+            Val.I32 { v: x } => json_out.push(JsonVal { kind: "i32", value: std.text.show(x) })
+            Val.I64 { v: x } => json_out.push(JsonVal { kind: "i64", value: std.text.show(x) })
+        }
+    }
+    RunResponse {
+        ok: true
+        results: json_out
+        steps: inst.steps
+    }
+}

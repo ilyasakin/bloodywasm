@@ -1,0 +1,341 @@
+namespace bloodywasm
+
+pub fn decode_module(bytes: Vec<u8>) -> Module fails { DecodeError } {
+    let c = Cursor.new(bytes)
+    let magic = c.read_bytes(4)?
+    if magic[0] != 0x00 || magic[1] != 0x61 || magic[2] != 0x73 || magic[3] != 0x6D {
+        fail DecodeError { message: "bad wasm magic header" }
+    }
+    let ver = c.read_bytes(4)?
+    if ver[0] != 0x01 || ver[1] != 0x00 || ver[2] != 0x00 || ver[3] != 0x00 {
+        fail DecodeError { message: "unsupported wasm version" }
+    }
+
+    let types: Vec<FuncType> = []
+    let func_type_idxs: Vec<u32> = []
+    let funcs: Vec<FuncBody> = []
+    let memories: Vec<MemLimit> = []
+    let globals: Vec<GlobalDef> = []
+    let exports: Vec<ExportEntry> = []
+    let data: Vec<DataSegment> = []
+
+    while c.remaining() > 0 {
+        let sec_id = c.read_u8()?
+        let sec_size = c.read_u32_leb()?.to_u64()
+        let sec_bytes = c.read_bytes(sec_size)?
+        let sc = Cursor.new(sec_bytes)
+
+        if sec_id == 0 {
+            // Custom section: skip
+            continue
+        } else if sec_id == 1 {
+            // Type section
+            let count = sc.read_u32_leb()?
+            for _ in 0..count {
+                let tag = sc.read_u8()?
+                if tag != 0x60 {
+                    fail DecodeError { message: "expected functype 0x60" }
+                }
+                let p_count = sc.read_u32_leb()?
+                let params: Vec<ValType> = []
+                for _ in 0..p_count {
+                    params.push(decode_valtype(sc.read_u8()?)?)
+                }
+                let r_count = sc.read_u32_leb()?
+                let results: Vec<ValType> = []
+                for _ in 0..r_count {
+                    results.push(decode_valtype(sc.read_u8()?)?)
+                }
+                types.push(FuncType { params, results })
+            }
+        } else if sec_id == 3 {
+            // Function section
+            let count = sc.read_u32_leb()?
+            for _ in 0..count {
+                func_type_idxs.push(sc.read_u32_leb()?)
+            }
+        } else if sec_id == 5 {
+            // Memory section
+            let count = sc.read_u32_leb()?
+            for _ in 0..count {
+                let flags = sc.read_u8()?
+                let min_pages = sc.read_u32_leb()?
+                let max_pages: Option<u32> = if (flags & 1) != 0 {
+                    .Some(sc.read_u32_leb()?)
+                } else {
+                    .None
+                }
+                memories.push(MemLimit { min_pages, max_pages })
+            }
+        } else if sec_id == 6 {
+            // Global section
+            let count = sc.read_u32_leb()?
+            for _ in 0..count {
+                let vt = decode_valtype(sc.read_u8()?)?
+                let mut_flag = sc.read_u8()?
+                let init = decode_const_expr(mut sc)?
+                globals.push(GlobalDef { val_type: vt, mutable: mut_flag == 1, init })
+            }
+        } else if sec_id == 7 {
+            // Export section
+            let count = sc.read_u32_leb()?
+            for _ in 0..count {
+                let name = sc.read_str()?
+                let kind_byte = sc.read_u8()?
+                let kind = match kind_byte {
+                    0 => ExportKind.Func
+                    1 => ExportKind.Table
+                    2 => ExportKind.Memory
+                    3 => ExportKind.Global
+                    _ => fail DecodeError { message: "invalid export kind" }
+                }
+                let index = sc.read_u32_leb()?
+                exports.push(ExportEntry { name, kind, index })
+            }
+        } else if sec_id == 10 {
+            // Code section
+            let count = sc.read_u32_leb()?
+            if count.to_u64() != func_type_idxs.len() {
+                fail DecodeError { message: "function and code section length mismatch" }
+            }
+            for idx in 0..count {
+                let body_size = sc.read_u32_leb()?.to_u64()
+                let body_bytes = sc.read_bytes(body_size)?
+                let bc = Cursor.new(body_bytes)
+                let local_decl_count = bc.read_u32_leb()?
+                let locals: Vec<ValType> = []
+                for _ in 0..local_decl_count {
+                    let n = bc.read_u32_leb()?
+                    let vt = decode_valtype(bc.read_u8()?)?
+                    for _ in 0..n {
+                        locals.push(vt)
+                    }
+                }
+                let code = decode_instructions(mut bc)?
+                funcs.push(FuncBody {
+                    type_idx: func_type_idxs[idx.to_u64()]
+                    locals
+                    code
+                })
+            }
+        } else if sec_id == 11 {
+            // Data section
+            let count = sc.read_u32_leb()?
+            for _ in 0..count {
+                let mode = sc.read_u32_leb()?
+                if mode != 0 {
+                    fail DecodeError { message: "only active data segments (mode 0) supported in v0.1" }
+                }
+                let offset_val = decode_const_expr(mut sc)?
+                let offset = match offset_val {
+                    Val.I32 { v } => i32_to_u32_bits(v)
+                    _ => fail DecodeError { message: "data offset must be i32" }
+                }
+                let len = sc.read_u32_leb()?.to_u64()
+                let seg_bytes = sc.read_bytes(len)?
+                data.push(DataSegment { mem_index: 0, offset, bytes: seg_bytes })
+            }
+        } else {
+            // Skip other sections (table/element/start/etc.) for v0.1
+            continue
+        }
+    }
+
+    Module {
+        types
+        funcs
+        memories
+        globals
+        exports
+        data
+    }
+}
+
+priv fn decode_valtype(b: u8) -> ValType fails { DecodeError } {
+    match b {
+        0x7F => ValType.I32
+        0x7E => ValType.I64
+        0x7D => ValType.F32
+        0x7C => ValType.F64
+        _ => fail DecodeError { message: "unknown valtype" }
+    }
+}
+
+priv fn decode_blocktype(b: u8) -> BlockType fails { DecodeError } {
+    if b == 0x40 {
+        return BlockType.Empty
+    }
+    let vt = decode_valtype(b)?
+    BlockType.Value { vt }
+}
+
+priv fn decode_const_expr(mut c: Cursor) -> Val fails { DecodeError } {
+    let op = c.read_u8()?
+    let val = if op == 0x41 {
+        Val.I32 { v: c.read_i32_leb()? }
+    } else if op == 0x42 {
+        Val.I64 { v: c.read_i64_leb()? }
+    } else {
+        fail DecodeError { message: "unsupported const expr opcode" }
+    }
+    let end_op = c.read_u8()?
+    if end_op != 0x0B {
+        fail DecodeError { message: "const expr missing end opcode" }
+    }
+    val
+}
+
+@derive(Copy)
+struct PendingBlock {
+    pc: u64
+    kind: u8 // 0=block, 1=loop, 2=if
+    else_pc: u64
+}
+
+priv fn decode_instructions(mut c: Cursor) -> Vec<Op> fails { DecodeError } {
+    let ops: Vec<Op> = []
+    let stack: Vec<PendingBlock> = []
+    while c.remaining() > 0 {
+        let byte = c.read_u8()?
+        match byte {
+            0x00 => ops.push(Op.Unreachable)
+            0x01 => ops.push(Op.Nop)
+            0x02 => {
+                let bt = decode_blocktype(c.read_u8()?)?
+                let pc = ops.len()
+                ops.push(Op.Block { bt, end_pc: 0 })
+                stack.push(PendingBlock { pc, kind: 0, else_pc: 0 })
+            }
+            0x03 => {
+                let bt = decode_blocktype(c.read_u8()?)?
+                let pc = ops.len()
+                ops.push(Op.Loop { bt, end_pc: 0 })
+                stack.push(PendingBlock { pc, kind: 1, else_pc: 0 })
+            }
+            0x04 => {
+                let bt = decode_blocktype(c.read_u8()?)?
+                let pc = ops.len()
+                ops.push(Op.If { bt, else_pc: 0, end_pc: 0 })
+                stack.push(PendingBlock { pc, kind: 2, else_pc: 0 })
+            }
+            0x05 => {
+                if stack.is_empty() {
+                    fail DecodeError { message: "unexpected else" }
+                }
+                let top = stack.pop() catch { NotFound {} => fail DecodeError { message: "else stack underflow" } }
+                if top.kind != 2 {
+                    fail DecodeError { message: "else without matching if" }
+                }
+                let else_pc = ops.len()
+                ops.push(Op.Else { end_pc: 0 })
+                stack.push(PendingBlock { pc: top.pc, kind: 2, else_pc })
+            }
+            0x0B => {
+                let end_pc = ops.len()
+                ops.push(Op.End)
+                if stack.is_empty() {
+                    break
+                }
+                let top = stack.pop() catch { NotFound {} => break }
+                if top.kind == 0 {
+                    if ops[top.pc] is Op.Block { bt, .. } {
+                        ops[top.pc] = Op.Block { bt, end_pc }
+                    }
+                } else if top.kind == 1 {
+                    if ops[top.pc] is Op.Loop { bt, .. } {
+                        ops[top.pc] = Op.Loop { bt, end_pc }
+                    }
+                } else if top.kind == 2 {
+                    if ops[top.pc] is Op.If { bt, .. } {
+                        ops[top.pc] = Op.If { bt, else_pc: top.else_pc, end_pc }
+                    }
+                    if top.else_pc > 0 {
+                        ops[top.else_pc] = Op.Else { end_pc }
+                    }
+                }
+            }
+            0x0C => ops.push(Op.Br { depth: c.read_u32_leb()? })
+            0x0D => ops.push(Op.BrIf { depth: c.read_u32_leb()? })
+            0x0F => ops.push(Op.Return)
+            0x10 => ops.push(Op.Call { func_idx: c.read_u32_leb()? })
+            0x1A => ops.push(Op.Drop)
+            0x1B => ops.push(Op.Select)
+            0x20 => ops.push(Op.LocalGet { idx: c.read_u32_leb()? })
+            0x21 => ops.push(Op.LocalSet { idx: c.read_u32_leb()? })
+            0x22 => ops.push(Op.LocalTee { idx: c.read_u32_leb()? })
+            0x23 => ops.push(Op.GlobalGet { idx: c.read_u32_leb()? })
+            0x24 => ops.push(Op.GlobalSet { idx: c.read_u32_leb()? })
+            0x28 => {
+                let _align = c.read_u32_leb()?
+                let offset = c.read_u32_leb()?
+                ops.push(Op.I32Load { offset })
+            }
+            0x2D => {
+                let _align = c.read_u32_leb()?
+                let offset = c.read_u32_leb()?
+                ops.push(Op.I32Load8U { offset })
+            }
+            0x36 => {
+                let _align = c.read_u32_leb()?
+                let offset = c.read_u32_leb()?
+                ops.push(Op.I32Store { offset })
+            }
+            0x3A => {
+                let _align = c.read_u32_leb()?
+                let offset = c.read_u32_leb()?
+                ops.push(Op.I32Store8 { offset })
+            }
+            0x3F => {
+                let _mem = c.read_u8()?
+                ops.push(Op.MemorySize)
+            }
+            0x40 => {
+                let _mem = c.read_u8()?
+                ops.push(Op.MemoryGrow)
+            }
+            0x41 => ops.push(Op.I32Const { v: c.read_i32_leb()? })
+            0x42 => ops.push(Op.I64Const { v: c.read_i64_leb()? })
+            0x45 => ops.push(Op.I32Eqz)
+            0x46 => ops.push(Op.I32Eq)
+            0x47 => ops.push(Op.I32Ne)
+            0x48 => ops.push(Op.I32LtS)
+            0x49 => ops.push(Op.I32LtU)
+            0x4A => ops.push(Op.I32GtS)
+            0x4B => ops.push(Op.I32GtU)
+            0x4C => ops.push(Op.I32LeS)
+            0x4D => ops.push(Op.I32LeU)
+            0x4E => ops.push(Op.I32GeS)
+            0x4F => ops.push(Op.I32GeU)
+            0x50 => ops.push(Op.I64Eqz)
+            0x51 => ops.push(Op.I64Eq)
+            0x52 => ops.push(Op.I64Ne)
+            0x53 => ops.push(Op.I64LtS)
+            0x55 => ops.push(Op.I64GtS)
+            0x57 => ops.push(Op.I64LeS)
+            0x59 => ops.push(Op.I64GeS)
+            0x6A => ops.push(Op.I32Add)
+            0x6B => ops.push(Op.I32Sub)
+            0x6C => ops.push(Op.I32Mul)
+            0x6D => ops.push(Op.I32DivS)
+            0x6E => ops.push(Op.I32DivU)
+            0x6F => ops.push(Op.I32RemS)
+            0x70 => ops.push(Op.I32RemU)
+            0x71 => ops.push(Op.I32And)
+            0x72 => ops.push(Op.I32Or)
+            0x73 => ops.push(Op.I32Xor)
+            0x74 => ops.push(Op.I32Shl)
+            0x75 => ops.push(Op.I32ShrS)
+            0x76 => ops.push(Op.I32ShrU)
+            0x7C => ops.push(Op.I64Add)
+            0x7D => ops.push(Op.I64Sub)
+            0x7E => ops.push(Op.I64Mul)
+            0x7F => ops.push(Op.I64DivS)
+            0x81 => ops.push(Op.I64RemS)
+            0xA7 => ops.push(Op.I32WrapI64)
+            0xAC => ops.push(Op.I64ExtendI32S)
+            0xAD => ops.push(Op.I64ExtendI32U)
+            _ => fail DecodeError { message: "unsupported opcode 0x${std.text.show(byte)}" }
+        }
+    }
+    ops
+}

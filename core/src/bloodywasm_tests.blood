@@ -1,0 +1,32 @@
+namespace bloodywasm
+
+test "decode and run i32 add module" {
+    // (module (func (export "add") (param i32 i32) (result i32) local.get 0 local.get 1 i32.add))
+    let hex = "0061736d0100000001070160027f7f017f030201000707010361646400000a09010700200020016a0b"
+    let r = run(RunRequest {
+        wasm_hex: hex
+        export: "add"
+        args: [
+            JsonVal { kind: "i32", value: "19" }
+            JsonVal { kind: "i32", value: "23" }
+        ]
+    })
+    assert r.ok
+    assert r.results.len() == 1
+    assert r.results[0].value == "42"
+}
+
+test "div by zero traps cleanly" {
+    // (module (func (export "div") (param i32 i32) (result i32) local.get 0 local.get 1 i32.div_s))
+    let hex = "0061736d0100000001070160027f7f017f030201000707010364697600000a09010700200020016d0b"
+    let r = run(RunRequest {
+        wasm_hex: hex
+        export: "div"
+        args: [
+            JsonVal { kind: "i32", value: "10" }
+            JsonVal { kind: "i32", value: "0" }
+        ]
+    })
+    assert !r.ok
+    assert r.trap_kind == "integer_divide_by_zero"
+}

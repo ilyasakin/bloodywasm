@@ -1,0 +1,16 @@
+namespace bloodywasm.cli
+
+pub fn main() -> u8 fails { std.sys.IoError, std.Malformed } {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        if args.len() >= 1 && args[0] == "--json-stdio" {
+            let input_bytes = std.sys.Stdio.read_all_bytes(std.u64.MAX)?
+            let input = input_bytes.to_str()?
+            let out = bloodywasm.run_json(input)
+            std.sys.Stdio.write_out(out)?
+            return 0
+        }
+        std.sys.Stdio.eprintln("usage: bloodywasm --json-stdio")
+        2
+    }
+}

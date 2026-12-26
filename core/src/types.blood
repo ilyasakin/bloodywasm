@@ -1,0 +1,150 @@
+namespace bloodywasm
+
+@derive(Copy, Eq, Show)
+pub enum ValType {
+    I32
+    I64
+    F32
+    F64
+}
+
+@derive(Copy, Eq, Show)
+pub enum Val {
+    I32 { v: i32 }
+    I64 { v: i64 }
+}
+
+@derive(Copy, Eq, Show)
+pub enum ExportKind {
+    Func
+    Table
+    Memory
+    Global
+}
+
+pub struct FuncType {
+    params: Vec<ValType>
+    results: Vec<ValType>
+}
+
+pub struct ExportEntry {
+    name: str
+    kind: ExportKind
+    index: u32
+}
+
+pub struct GlobalDef {
+    val_type: ValType
+    mutable: bool
+    init: Val
+}
+
+pub struct MemLimit {
+    min_pages: u32
+    max_pages: Option<u32>
+}
+
+pub struct DataSegment {
+    mem_index: u32
+    offset: u32
+    bytes: Vec<u8>
+}
+
+@derive(Copy, Eq, Show)
+pub enum BlockType {
+    Empty
+    Value { vt: ValType }
+}
+
+@derive(Copy, Eq, Show)
+pub enum Op {
+    Unreachable
+    Nop
+    Block { bt: BlockType, end_pc: u64 }
+    Loop { bt: BlockType, end_pc: u64 }
+    If { bt: BlockType, else_pc: u64, end_pc: u64 }
+    Else { end_pc: u64 }
+    End
+    Br { depth: u32 }
+    BrIf { depth: u32 }
+    Return
+    Call { func_idx: u32 }
+    Drop
+    Select
+    LocalGet { idx: u32 }
+    LocalSet { idx: u32 }
+    LocalTee { idx: u32 }
+    GlobalGet { idx: u32 }
+    GlobalSet { idx: u32 }
+    I32Load { offset: u32 }
+    I32Load8U { offset: u32 }
+    I32Store { offset: u32 }
+    I32Store8 { offset: u32 }
+    MemorySize
+    MemoryGrow
+    I32Const { v: i32 }
+    I64Const { v: i64 }
+    I32Eqz
+    I32Eq
+    I32Ne
+    I32LtS
+    I32LtU
+    I32GtS
+    I32GtU
+    I32LeS
+    I32LeU
+    I32GeS
+    I32GeU
+    I64Eqz
+    I64Eq
+    I64Ne
+    I64LtS
+    I64GtS
+    I64LeS
+    I64GeS
+    I32Add
+    I32Sub
+    I32Mul
+    I32DivS
+    I32DivU
+    I32RemS
+    I32RemU
+    I32And
+    I32Or
+    I32Xor
+    I32Shl
+    I32ShrS
+    I32ShrU
+    I64Add
+    I64Sub
+    I64Mul
+    I64DivS
+    I64RemS
+    I32WrapI64
+    I64ExtendI32S
+    I64ExtendI32U
+}
+
+pub struct FuncBody {
+    type_idx: u32
+    locals: Vec<ValType>
+    code: Vec<Op>
+}
+
+pub struct Module {
+    types: Vec<FuncType>
+    funcs: Vec<FuncBody>
+    memories: Vec<MemLimit>
+    globals: Vec<GlobalDef>
+    exports: Vec<ExportEntry>
+    data: Vec<DataSegment>
+}
+
+pub struct DecodeError {
+    message: str
+}
+
+pub struct Trap {
+    kind: str
+    message: str
+}

@@ -1,0 +1,9 @@
+Package {
+    name: "bloodywasm.cli"
+    version: "0.1.0"
+    entry: "bloodywasm.cli.main"
+    caps: [.Stdio, .Env, .Fs]
+    deps: [
+        Dep { name: "bloodywasm", caps: [] }
+    ]
+}

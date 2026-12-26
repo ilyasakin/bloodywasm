@@ -1,0 +1,26 @@
+namespace bloodywasm.wasm
+
+@export("bloodywasm_run_json")
+pub fn bloodywasm_run_json(input: [u8], mut out: [u8]) -> i64 {
+    let raw = try {
+        std.text.from_utf8_slice(input)?
+    } catch {
+        std.Malformed { .. } => {
+            let err_msg = "{\"ok\":false,\"results\":[],\"trap_kind\":\"bad_utf8\",\"error\":\"invalid UTF-8 input\",\"steps\":0}"
+            return copy_out(err_msg, mut out)
+        }
+    }
+    let resp = bloodywasm.run_json(raw)
+    copy_out(resp, mut out)
+}
+
+priv fn copy_out(s: str, mut out: [u8]) -> i64 {
+    let n = s.len()
+    if n > out.len() {
+        return -(n.to_i64())
+    }
+    for i in 0..n {
+        out[i] = s.byte(i)
+    }
+    n.to_i64()
+}

@@ -1,0 +1,169 @@
+namespace bloodywasm
+
+pub struct Cursor {
+    data: Vec<u8>
+    pos: u64
+}
+
+pub fn Cursor.new(bytes: Vec<u8>) -> Cursor {
+    Cursor { data: bytes.clone(), pos: 0 }
+}
+
+pub fn Cursor.remaining(c: Cursor) -> u64 {
+    if c.pos >= c.data.len() { 0 } else { c.data.len() - c.pos }
+}
+
+pub fn Cursor.read_u8(mut c: Cursor) -> u8 fails { DecodeError } {
+    if c.pos >= c.data.len() {
+        fail DecodeError { message: "unexpected EOF" }
+    }
+    let b = c.data[c.pos]
+    c.pos += 1
+    b
+}
+
+pub fn Cursor.read_bytes(mut c: Cursor, len: u64) -> Vec<u8> fails { DecodeError } {
+    if c.pos + len > c.data.len() {
+        fail DecodeError { message: "unexpected EOF reading slice" }
+    }
+    let out = Vec.with_capacity<u8>(len)
+    for i in c.pos..(c.pos + len) {
+        out.push(c.data[i])
+    }
+    c.pos += len
+    out
+}
+
+pub fn Cursor.read_str(mut c: Cursor) -> str fails { DecodeError } {
+    let len = c.read_u32_leb()?.to_u64()
+    let raw = c.read_bytes(len)?
+    try {
+        std.text.from_utf8(raw)?
+    } catch {
+        std.Malformed { .. } => fail DecodeError { message: "invalid UTF-8 string" }
+    }
+}
+
+pub fn Cursor.read_u32_leb(mut c: Cursor) -> u32 fails { DecodeError } {
+    let result: u32 = 0
+    let shift: u32 = 0
+    loop (i: u32 = 0) {
+        if i >= 5 {
+            fail DecodeError { message: "u32 LEB128 overflow" }
+        }
+        let b = c.read_u8()?
+        let low = (b & 0x7F).to_u32()
+        result = result | (low << shift)
+        if (b & 0x80) == 0 {
+            break result
+        }
+        shift += 7
+        continue(i + 1)
+    }
+}
+
+pub fn Cursor.read_i32_leb(mut c: Cursor) -> i32 fails { DecodeError } {
+    let result: u64 = 0
+    let shift: u32 = 0
+    let last_byte: u8 = 0
+    loop (i: u32 = 0) {
+        if i >= 5 {
+            fail DecodeError { message: "i32 LEB128 overflow" }
+        }
+        let b = c.read_u8()?
+        last_byte = b
+        let low = (b & 0x7F).to_u64()
+        result = result | (low << shift.to_u64())
+        shift += 7
+        if (b & 0x80) == 0 {
+            break ()
+        }
+        continue(i + 1)
+    }
+    let masked = result & 0xFFFF_FFFF
+    let one: u64 = 1
+    let signed = if shift < 32 && (last_byte & 0x40) != 0 {
+        masked | (0xFFFF_FFFF & (~((one << shift.to_u64()) - one)))
+    } else {
+        masked
+    }
+    u32_bits_to_i32(signed.to_u32())
+}
+
+pub fn Cursor.read_i64_leb(mut c: Cursor) -> i64 fails { DecodeError } {
+    let result: u64 = 0
+    let shift: u32 = 0
+    let last_byte: u8 = 0
+    loop (i: u32 = 0) {
+        if i >= 10 {
+            fail DecodeError { message: "i64 LEB128 overflow" }
+        }
+        let b = c.read_u8()?
+        last_byte = b
+        let low = (b & 0x7F).to_u64()
+        result = result | (low << shift.to_u64())
+        shift += 7
+        if (b & 0x80) == 0 {
+            break ()
+        }
+        continue(i + 1)
+    }
+    let one: u64 = 1
+    let signed = if shift < 64 && (last_byte & 0x40) != 0 {
+        result | (~((one << shift.to_u64()) - one))
+    } else {
+        result
+    }
+    u64_bits_to_i64(signed)
+}
+
+@overflow(wrap)
+pub fn u32_bits_to_i32(x: u32) -> i32 {
+    x.to_i32()
+}
+
+@overflow(wrap)
+pub fn i32_to_u32_bits(x: i32) -> u32 {
+    x.to_u32()
+}
+
+@overflow(wrap)
+pub fn u64_bits_to_i64(x: u64) -> i64 {
+    x.to_i64()
+}
+
+@overflow(wrap)
+pub fn i64_to_u64_bits(x: i64) -> u64 {
+    x.to_u64()
+}
+
+pub fn decode_hex(hex: str) -> Vec<u8> fails { DecodeError } {
+    let clean = std.bytes.Bytes.new()
+    for i in 0..hex.len() {
+        let b = hex.byte(i)
+        if b == ' ' || b == '\n' || b == '\r' || b == '\t' {
+            continue
+        }
+        clean.push_byte(b)
+    }
+    let s = clean.to_str() ?? ""
+    if (s.len() % 2) != 0 {
+        fail DecodeError { message: "odd hex length" }
+    }
+    let out = Vec.with_capacity<u8>(s.len() / 2)
+    let i: u64 = 0
+    while i < s.len() {
+        let hi = hex_nibble(s.byte(i))?
+        let lo = hex_nibble(s.byte(i + 1))?
+        out.push((hi << 4) | lo)
+        i += 2
+    }
+    out
+}
+
+priv fn hex_nibble(b: u8) -> u8 fails { DecodeError } {
+    if b >= '0' && b <= '9' { return b - '0' }
+    if b >= 'a' && b <= 'f' { return b - 'a' + 10 }
+    if b >= 'A' && b <= 'F' { return b - 'A' + 10 }
+    fail DecodeError { message: "invalid hex digit" }
+}
