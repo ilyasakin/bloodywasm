@@ -7,17 +7,46 @@ pub struct JsonVal {
 }
 
 @derive(std.Json)
+pub struct SessionAction {
+    op: str
+    export: str = ""
+    args: Vec<JsonVal> = []
+    addr: u32 = 0
+    addr_from_step: i32 = -1
+    addr_from_idx: u32 = 0
+    data_hex: str = ""
+    len: u32 = 0
+    len_from_step: i32 = -1
+    len_from_idx: u32 = 0
+}
+
+@derive(std.Json)
+pub struct ActionResult {
+    ok: bool
+    results: Vec<JsonVal> = []
+    data_hex: str = ""
+    trap_kind: str = ""
+    error: str = ""
+    steps: u64 = 0
+}
+
+@derive(std.Json)
 pub struct RunRequest {
     wasm_hex: str
-    export: str
+    mode: str = "run"
+    strict_wasm1: bool = false
+    export: str = ""
     args: Vec<JsonVal> = []
-    max_steps: u64 = 1000000
+    actions: Vec<SessionAction> = []
+    stop_on_trap: bool = false
+    max_steps: u64 = 10000000
 }
 
 @derive(std.Json)
 pub struct RunResponse {
     ok: bool
     results: Vec<JsonVal> = []
+    action_results: Vec<ActionResult> = []
     trap_kind: str = ""
     error: str = ""
     steps: u64 = 0
@@ -38,6 +67,13 @@ pub fn run_json(raw: str) -> str {
     std.json.encode(run(req))
 }
 
+priv fn validate_module_stub(m: Module, strict_wasm1: bool) -> () fails { ValidationError } {
+    if strict_wasm1 && m.memories.len() > 1 {
+        fail ValidationError { message: "multiple memories" }
+    }
+    ()
+}
+
 pub fn run(req: RunRequest) -> RunResponse {
     let bytes = try {
         decode_hex(req.wasm_hex)?
@@ -46,37 +82,48 @@ pub fn run(req: RunRequest) -> RunResponse {
             return RunResponse { ok: false, trap_kind: "decode_error", error: message }
         }
     }
+    let cfg = DecodeConfig { strict_wasm1: req.strict_wasm1 }
     let module = try {
-        decode_module(bytes)?
+        decode_module_with_config(bytes, cfg)?
     } catch {
         DecodeError { message } => {
             return RunResponse { ok: false, trap_kind: "decode_error", error: message }
         }
     }
-    let vals: Vec<Val> = []
-    for a in req.args {
-        if a.kind == "i32" {
-            let n = try {
-                std.num.parse_i64(a.value)?
-            } catch {
-                std.Malformed { .. } | std.Overflow { .. } => {
-                    return RunResponse { ok: false, trap_kind: "bad_arg", error: "bad i32 arg" }
-                }
-            }
-            vals.push(Val.I32 { v: u32_bits_to_i32((i64_to_u64_bits(n) & 0xFFFF_FFFF).to_u32()) })
-        } else if a.kind == "i64" {
-            let n = try {
-                std.num.parse_i64(a.value)?
-            } catch {
-                std.Malformed { .. } | std.Overflow { .. } => {
-                    return RunResponse { ok: false, trap_kind: "bad_arg", error: "bad i64 arg" }
-                }
-            }
-            vals.push(Val.I64 { v: n })
-        } else {
-            return RunResponse { ok: false, trap_kind: "bad_arg", error: "unsupported arg kind: ${a.kind}" }
+
+    if req.mode == "decode" {
+        return RunResponse { ok: true }
+    }
+
+    try {
+        validate_module_stub(module, req.strict_wasm1)?
+    } catch {
+        ValidationError { message } => {
+            return RunResponse { ok: false, trap_kind: "validation_error", error: message }
         }
     }
+
+    if req.mode == "validate" {
+        return RunResponse { ok: true }
+    }
+
+    if req.mode == "session" {
+        return run_session(module, req)
+    }
+
+    if req.mode != "run" {
+        return RunResponse { ok: false, trap_kind: "bad_request", error: "unknown mode: ${req.mode}" }
+    }
+
+    let empty_prev: Vec<Vec<Val>> = []
+    let vals = try {
+        parse_args(req.args, empty_prev)?
+    } catch {
+        Trap { kind, message } => {
+            return RunResponse { ok: false, trap_kind: kind, error: message }
+        }
+    }
+
     let inst = try {
         Instance.instantiate(module, req.max_steps)?
     } catch {
@@ -91,16 +138,339 @@ pub fn run(req: RunRequest) -> RunResponse {
             return RunResponse { ok: false, trap_kind: kind, error: message, steps: inst.steps }
         }
     }
+    RunResponse {
+        ok: true
+        results: vals_to_json(out)
+        steps: inst.steps
+    }
+}
+
+priv fn run_session(module: Module, req: RunRequest) -> RunResponse {
+    let inst = try {
+        Instance.instantiate(module, req.max_steps)?
+    } catch {
+        Trap { kind, message } => {
+            return RunResponse { ok: false, trap_kind: kind, error: message }
+        }
+    }
+
+    let action_results: Vec<ActionResult> = []
+    let raw_results: Vec<Vec<Val>> = []
+
+    for act in req.actions {
+        let before_steps = inst.steps
+        if act.op == "invoke" {
+            let parsed = try {
+                parse_args(act.args, raw_results)?
+            } catch {
+                Trap { kind, message } => {
+                    action_results.push(ActionResult {
+                        ok: false
+                        trap_kind: kind
+                        error: message
+                        steps: 0
+                    })
+                    raw_results.push([])
+                    if req.stop_on_trap { break }
+                    continue
+                }
+            }
+            let out_opt: Option<Vec<Val>> = try {
+                .Some(inst.invoke(act.export, parsed)?)
+            } catch {
+                Trap { kind, message } => {
+                    action_results.push(ActionResult {
+                        ok: false
+                        trap_kind: kind
+                        error: message
+                        steps: inst.steps - before_steps
+                    })
+                    raw_results.push([])
+                    if req.stop_on_trap { break }
+                    .None
+                }
+            }
+            if out_opt is .Some(out) {
+                action_results.push(ActionResult {
+                    ok: true
+                    results: vals_to_json(out)
+                    steps: inst.steps - before_steps
+                })
+                raw_results.push(out)
+            }
+        } else if act.op == "get_global" {
+            let g_opt: Option<Val> = try {
+                .Some(inst.get_global(act.export)?)
+            } catch {
+                Trap { kind, message } => {
+                    action_results.push(ActionResult {
+                        ok: false
+                        trap_kind: kind
+                        error: message
+                        steps: 0
+                    })
+                    raw_results.push([])
+                    if req.stop_on_trap { break }
+                    .None
+                }
+            }
+            if g_opt is .Some(gv) {
+                let list: Vec<Val> = [gv]
+                action_results.push(ActionResult {
+                    ok: true
+                    results: vals_to_json(list)
+                    steps: 0
+                })
+                raw_results.push(list)
+            }
+        } else if act.op == "mem_write_hex" {
+            let res_ok = try {
+                let addr = resolve_u32_param(act.addr, act.addr_from_step, act.addr_from_idx, raw_results, false)?
+                let bytes = try {
+                    decode_hex(act.data_hex)?
+                } catch {
+                    DecodeError { message } => fail Trap { kind: "bad_arg", message }
+                }
+                if inst.memories.is_empty() {
+                    fail Trap { kind: "out_of_bounds_memory", message: "no linear memory" }
+                }
+                inst.memories[0].write_slice(addr, bytes)?
+                true
+            } catch {
+                Trap { kind, message } => {
+                    action_results.push(ActionResult {
+                        ok: false
+                        trap_kind: kind
+                        error: message
+                        steps: 0
+                    })
+                    raw_results.push([])
+                    if req.stop_on_trap { break }
+                    false
+                }
+            }
+            if res_ok {
+                action_results.push(ActionResult { ok: true, steps: 0 })
+                raw_results.push([])
+            }
+        } else if act.op == "mem_read_hex" {
+            let read_opt: Option<str> = try {
+                let addr = resolve_u32_param(act.addr, act.addr_from_step, act.addr_from_idx, raw_results, false)?
+                let len = resolve_u32_param(act.len, act.len_from_step, act.len_from_idx, raw_results, true)?
+                if inst.memories.is_empty() {
+                    fail Trap { kind: "out_of_bounds_memory", message: "no linear memory" }
+                }
+                let slice = inst.memories[0].read_slice(addr, len)?
+                .Some(encode_hex(slice))
+            } catch {
+                Trap { kind, message } => {
+                    action_results.push(ActionResult {
+                        ok: false
+                        trap_kind: kind
+                        error: message
+                        steps: 0
+                    })
+                    raw_results.push([])
+                    if req.stop_on_trap { break }
+                    .None
+                }
+            }
+            if read_opt is .Some(hex_str) {
+                action_results.push(ActionResult {
+                    ok: true
+                    data_hex: hex_str
+                    steps: 0
+                })
+                raw_results.push([])
+            }
+        } else {
+            action_results.push(ActionResult {
+                ok: false
+                trap_kind: "bad_request"
+                error: "unknown session action op: ${act.op}"
+                steps: 0
+            })
+            raw_results.push([])
+            if req.stop_on_trap { break }
+        }
+    }
+
+    RunResponse {
+        ok: true
+        action_results
+        steps: inst.steps
+    }
+}
+
+priv fn resolve_u32_param(
+    literal: u32,
+    from_step: i32,
+    from_idx: u32,
+    raw_results: Vec<Vec<Val>>,
+    reject_negative: bool,
+) -> u32 fails { Trap } {
+    if from_step < 0 {
+        return literal
+    }
+    let si = from_step.to_u64()
+    if si >= raw_results.len() {
+        fail Trap { kind: "bad_arg", message: "step index out of bounds" }
+    }
+    let ri = from_idx.to_u64()
+    if ri >= raw_results[si].len() {
+        fail Trap { kind: "bad_arg", message: "step result index out of bounds" }
+    }
+    match raw_results[si][ri] {
+        Val.I32 { v } => {
+            if reject_negative && v < 0 {
+                fail Trap { kind: "bad_arg", message: "negative length from step: ${std.text.show(v)}" }
+            }
+            i32_to_u32_bits(v)
+        }
+        Val.I64 { v } => {
+            if reject_negative && v < 0 {
+                fail Trap { kind: "bad_arg", message: "negative length from step: ${std.text.show(v)}" }
+            }
+            (i64_to_u64_bits(v) & 0xFFFF_FFFF).to_u32()
+        }
+        _ => fail Trap { kind: "bad_arg", message: "step reference is not an integer" }
+    }
+}
+
+priv fn parse_args(args: Vec<JsonVal>, raw_results: Vec<Vec<Val>>) -> Vec<Val> fails { Trap } {
+    let vals: Vec<Val> = []
+    for a in args {
+        vals.push(parse_json_val(a, raw_results)?)
+    }
+    vals
+}
+
+priv fn parse_json_val(a: JsonVal, raw_results: Vec<Vec<Val>>) -> Val fails { Trap } {
+    if a.value.starts_with("$") {
+        let ref_val = resolve_step_ref(a.value, raw_results)?
+        return coerce_val_to_kind(ref_val, a.kind)?
+    }
+    if a.kind == "i32" {
+        let bits = parse_int_bits(a.value)?
+        return Val.I32 { v: u32_bits_to_i32((bits & 0xFFFF_FFFF).to_u32()) }
+    }
+    if a.kind == "i64" {
+        let bits = parse_int_bits(a.value)?
+        return Val.I64 { v: u64_bits_to_i64(bits) }
+    }
+    if a.kind == "f32" {
+        let bits = parse_int_bits(a.value)?
+        return Val.F32 { bits: (bits & 0xFFFF_FFFF).to_u32() }
+    }
+    if a.kind == "f64" {
+        let bits = parse_int_bits(a.value)?
+        return Val.F64 { bits }
+    }
+    if a.kind == "v128" {
+        let parts = a.value.split(":")
+        if parts.len() == 2 {
+            let lo = parse_int_bits(parts[0])?
+            let hi = parse_int_bits(parts[1])?
+            return Val.V128 { lo, hi }
+        }
+        fail Trap { kind: "bad_arg", message: "bad v128 arg (expected lo:hi)" }
+    }
+    fail Trap { kind: "bad_arg", message: "unsupported arg kind: ${a.kind}" }
+}
+
+priv fn parse_int_bits(s: str) -> u64 fails { Trap } {
+    if s.starts_with("-") {
+        let n = try {
+            std.num.parse_i64(s)?
+        } catch {
+            std.Malformed { .. } | std.Overflow { .. } => {
+                fail Trap { kind: "bad_arg", message: "bad integer arg: $s" }
+            }
+        }
+        return i64_to_u64_bits(n)
+    }
+    try {
+        std.num.parse_u64(s)?
+    } catch {
+        std.Malformed { .. } | std.Overflow { .. } => {
+            fail Trap { kind: "bad_arg", message: "bad integer arg: $s" }
+        }
+    }
+}
+
+priv fn resolve_step_ref(s: str, raw_results: Vec<Vec<Val>>) -> Val fails { Trap } {
+    let body = s[1..s.len()].clone()
+    let parts = body.split(".")
+    let step_idx = try {
+        std.num.parse_u64(parts[0])?
+    } catch {
+        std.Malformed { .. } | std.Overflow { .. } => {
+            fail Trap { kind: "bad_arg", message: "bad step ref: $s" }
+        }
+    }
+    let res_idx: u64 = if parts.len() >= 2 {
+        try {
+            std.num.parse_u64(parts[1])?
+        } catch {
+            std.Malformed { .. } | std.Overflow { .. } => {
+                fail Trap { kind: "bad_arg", message: "bad step ref: $s" }
+            }
+        }
+    } else {
+        0
+    }
+    if step_idx >= raw_results.len() || res_idx >= raw_results[step_idx].len() {
+        fail Trap { kind: "bad_arg", message: "step ref out of bounds: $s" }
+    }
+    raw_results[step_idx][res_idx]
+}
+
+priv fn coerce_val_to_kind(v: Val, kind: str) -> Val fails { Trap } {
+    if kind == "i32" {
+        match v {
+            Val.I32 { v: x } => Val.I32 { v: x }
+            Val.I64 { v: x } => Val.I32 { v: u32_bits_to_i32((i64_to_u64_bits(x) & 0xFFFF_FFFF).to_u32()) }
+            _ => fail Trap { kind: "bad_arg", message: "cannot coerce step ref to i32" }
+        }
+    } else if kind == "i64" {
+        match v {
+            Val.I64 { v: x } => Val.I64 { v: x }
+            Val.I32 { v: x } => Val.I64 { v: x.to_i64() }
+            _ => fail Trap { kind: "bad_arg", message: "cannot coerce step ref to i64" }
+        }
+    } else if kind == "f32" {
+        match v {
+            Val.F32 { bits } => Val.F32 { bits }
+            _ => fail Trap { kind: "bad_arg", message: "cannot coerce step ref to f32" }
+        }
+    } else if kind == "f64" {
+        match v {
+            Val.F64 { bits } => Val.F64 { bits }
+            _ => fail Trap { kind: "bad_arg", message: "cannot coerce step ref to f64" }
+        }
+    } else if kind == "v128" {
+        match v {
+            Val.V128 { lo, hi } => Val.V128 { lo, hi }
+            _ => fail Trap { kind: "bad_arg", message: "cannot coerce step ref to v128" }
+        }
+    } else {
+        fail Trap { kind: "bad_arg", message: "unsupported arg kind: $kind" }
+    }
+}
+
+priv fn vals_to_json(out: Vec<Val>) -> Vec<JsonVal> {
     let json_out: Vec<JsonVal> = []
     for v in out {
         match v {
             Val.I32 { v: x } => json_out.push(JsonVal { kind: "i32", value: std.text.show(x) })
             Val.I64 { v: x } => json_out.push(JsonVal { kind: "i64", value: std.text.show(x) })
+            Val.F32 { bits } => json_out.push(JsonVal { kind: "f32", value: std.text.show(bits) })
+            Val.F64 { bits } => json_out.push(JsonVal { kind: "f64", value: std.text.show(bits) })
+            Val.V128 { lo, hi } => json_out.push(JsonVal {
+                kind: "v128"
+                value: "${std.text.show(lo)}:${std.text.show(hi)}"
+            })
         }
     }
-    RunResponse {
-        ok: true
-        results: json_out
-        steps: inst.steps
-    }
+    json_out
 }

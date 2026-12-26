@@ -13,9 +13,16 @@ pub fn Cursor.remaining(c: Cursor) -> u64 {
     if c.pos >= c.data.len() { 0 } else { c.data.len() - c.pos }
 }
 
+pub fn Cursor.peek_u8(c: Cursor) -> u8 fails { DecodeError } {
+    if c.pos >= c.data.len() {
+        fail DecodeError { message: "unexpected end" }
+    }
+    c.data[c.pos]
+}
+
 pub fn Cursor.read_u8(mut c: Cursor) -> u8 fails { DecodeError } {
     if c.pos >= c.data.len() {
-        fail DecodeError { message: "unexpected EOF" }
+        fail DecodeError { message: "unexpected end" }
     }
     let b = c.data[c.pos]
     c.pos += 1
@@ -23,14 +30,15 @@ pub fn Cursor.read_u8(mut c: Cursor) -> u8 fails { DecodeError } {
 }
 
 pub fn Cursor.read_bytes(mut c: Cursor, len: u64) -> Vec<u8> fails { DecodeError } {
-    if c.pos + len > c.data.len() {
-        fail DecodeError { message: "unexpected EOF reading slice" }
+    if len > c.remaining() {
+        fail DecodeError { message: "unexpected end" }
     }
     let out = Vec.with_capacity<u8>(len)
-    for i in c.pos..(c.pos + len) {
+    let end = c.pos + len
+    for i in c.pos..end {
         out.push(c.data[i])
     }
-    c.pos += len
+    c.pos = end
     out
 }
 
@@ -40,7 +48,7 @@ pub fn Cursor.read_str(mut c: Cursor) -> str fails { DecodeError } {
     try {
         std.text.from_utf8(raw)?
     } catch {
-        std.Malformed { .. } => fail DecodeError { message: "invalid UTF-8 string" }
+        std.Malformed { .. } => fail DecodeError { message: "malformed UTF-8 encoding" }
     }
 }
 
@@ -48,10 +56,17 @@ pub fn Cursor.read_u32_leb(mut c: Cursor) -> u32 fails { DecodeError } {
     let result: u32 = 0
     let shift: u32 = 0
     loop (i: u32 = 0) {
-        if i >= 5 {
-            fail DecodeError { message: "u32 LEB128 overflow" }
-        }
         let b = c.read_u8()?
+        if i == 4 {
+            if (b & 0x80) != 0 {
+                fail DecodeError { message: "integer representation too long" }
+            }
+            if (b & 0xF0) != 0 {
+                fail DecodeError { message: "integer too large" }
+            }
+            let low = (b & 0x0F).to_u32()
+            break result | (low << 28)
+        }
         let low = (b & 0x7F).to_u32()
         result = result | (low << shift)
         if (b & 0x80) == 0 {
@@ -67,11 +82,22 @@ pub fn Cursor.read_i32_leb(mut c: Cursor) -> i32 fails { DecodeError } {
     let shift: u32 = 0
     let last_byte: u8 = 0
     loop (i: u32 = 0) {
-        if i >= 5 {
-            fail DecodeError { message: "i32 LEB128 overflow" }
-        }
         let b = c.read_u8()?
         last_byte = b
+        if i == 4 {
+            if (b & 0x80) != 0 {
+                fail DecodeError { message: "integer representation too long" }
+            }
+            // Bit 3 (0x08) is sign bit of i32; bits 4..6 (0x70) must match it
+            let sign_and_unused = b & 0x78
+            if sign_and_unused != 0x00 && sign_and_unused != 0x78 {
+                fail DecodeError { message: "integer too large" }
+            }
+            let low = (b & 0x0F).to_u64()
+            result = result | (low << 28)
+            shift = 35
+            break ()
+        }
         let low = (b & 0x7F).to_u64()
         result = result | (low << shift.to_u64())
         shift += 7
@@ -90,16 +116,27 @@ pub fn Cursor.read_i32_leb(mut c: Cursor) -> i32 fails { DecodeError } {
     u32_bits_to_i32(signed.to_u32())
 }
 
-pub fn Cursor.read_i64_leb(mut c: Cursor) -> i64 fails { DecodeError } {
+pub fn Cursor.read_s33_leb(mut c: Cursor) -> i64 fails { DecodeError } {
     let result: u64 = 0
     let shift: u32 = 0
     let last_byte: u8 = 0
     loop (i: u32 = 0) {
-        if i >= 10 {
-            fail DecodeError { message: "i64 LEB128 overflow" }
-        }
         let b = c.read_u8()?
         last_byte = b
+        if i == 4 {
+            if (b & 0x80) != 0 {
+                fail DecodeError { message: "integer representation too long" }
+            }
+            // Bit 4 (0x10) is sign bit of s33; bits 5..6 (0x60) must match it
+            let sign_and_unused = b & 0x70
+            if sign_and_unused != 0x00 && sign_and_unused != 0x70 {
+                fail DecodeError { message: "integer too large" }
+            }
+            let low = (b & 0x1F).to_u64()
+            result = result | (low << 28)
+            shift = 33
+            break ()
+        }
         let low = (b & 0x7F).to_u64()
         result = result | (low << shift.to_u64())
         shift += 7
@@ -117,22 +154,75 @@ pub fn Cursor.read_i64_leb(mut c: Cursor) -> i64 fails { DecodeError } {
     u64_bits_to_i64(signed)
 }
 
-@overflow(wrap)
+pub fn Cursor.read_i64_leb(mut c: Cursor) -> i64 fails { DecodeError } {
+    let result: u64 = 0
+    let shift: u32 = 0
+    let last_byte: u8 = 0
+    loop (i: u32 = 0) {
+        let b = c.read_u8()?
+        last_byte = b
+        if i == 9 {
+            if (b & 0x80) != 0 {
+                fail DecodeError { message: "integer representation too long" }
+            }
+            // Bit 0 (0x01) is sign bit of i64; bits 1..6 (0x7E) must match it
+            if b != 0x00 && b != 0x7F {
+                fail DecodeError { message: "integer too large" }
+            }
+            let low = (b & 0x01).to_u64()
+            result = result | (low << 63)
+            shift = 70
+            break ()
+        }
+        let low = (b & 0x7F).to_u64()
+        result = result | (low << shift.to_u64())
+        shift += 7
+        if (b & 0x80) == 0 {
+            break ()
+        }
+        continue(i + 1)
+    }
+    let one: u64 = 1
+    let signed = if shift < 64 && (last_byte & 0x40) != 0 {
+        result | (~((one << shift.to_u64()) - one))
+    } else {
+        result
+    }
+    u64_bits_to_i64(signed)
+}
+
+pub fn Cursor.read_f32_bits(mut c: Cursor) -> u32 fails { DecodeError } {
+    let b0 = c.read_u8()?.to_u32()
+    let b1 = c.read_u8()?.to_u32()
+    let b2 = c.read_u8()?.to_u32()
+    let b3 = c.read_u8()?.to_u32()
+    b0 | (b1 << 8) | (b2 << 16) | (b3 << 24)
+}
+
+pub fn Cursor.read_f64_bits(mut c: Cursor) -> u64 fails { DecodeError } {
+    let lo = c.read_f32_bits()?.to_u64()
+    let hi = c.read_f32_bits()?.to_u64()
+    lo | (hi << 32)
+}
+
+pub fn Cursor.read_v128_bits(mut c: Cursor) -> V128Bits fails { DecodeError } {
+    let lo = c.read_f64_bits()?
+    let hi = c.read_f64_bits()?
+    V128Bits { lo, hi }
+}
+
 pub fn u32_bits_to_i32(x: u32) -> i32 {
     x.to_i32()
 }
 
-@overflow(wrap)
 pub fn i32_to_u32_bits(x: i32) -> u32 {
     x.to_u32()
 }
 
-@overflow(wrap)
 pub fn u64_bits_to_i64(x: u64) -> i64 {
     x.to_i64()
 }
 
-@overflow(wrap)
 pub fn i64_to_u64_bits(x: i64) -> u64 {
     x.to_u64()
 }
@@ -159,6 +249,19 @@ pub fn decode_hex(hex: str) -> Vec<u8> fails { DecodeError } {
         i += 2
     }
     out
+}
+
+pub fn encode_hex(bytes: Vec<u8>) -> str {
+    let out = std.bytes.Bytes.with_capacity(bytes.len() * 2)
+    for b in bytes {
+        out.push_byte(nibble_to_hex((b >> 4) & 0x0F))
+        out.push_byte(nibble_to_hex(b & 0x0F))
+    }
+    out.to_str() ?? ""
+}
+
+priv fn nibble_to_hex(n: u8) -> u8 {
+    if n < 10 { '0' + n } else { 'a' + (n - 10) }
 }
 
 priv fn hex_nibble(b: u8) -> u8 fails { DecodeError } {

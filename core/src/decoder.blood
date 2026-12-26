@@ -1,23 +1,41 @@
 namespace bloodywasm
 
 pub fn decode_module(bytes: Vec<u8>) -> Module fails { DecodeError } {
+    decode_module_with_config(bytes, DecodeConfig { strict_wasm1: false })?
+}
+
+pub fn decode_module_with_config(bytes: Vec<u8>, cfg: DecodeConfig) -> Module fails { DecodeError } {
     let c = Cursor.new(bytes)
+    if c.remaining() < 4 {
+        fail DecodeError { message: "unexpected end" }
+    }
     let magic = c.read_bytes(4)?
     if magic[0] != 0x00 || magic[1] != 0x61 || magic[2] != 0x73 || magic[3] != 0x6D {
-        fail DecodeError { message: "bad wasm magic header" }
+        fail DecodeError { message: "magic header not detected" }
+    }
+    if c.remaining() < 4 {
+        fail DecodeError { message: "unexpected end" }
     }
     let ver = c.read_bytes(4)?
     if ver[0] != 0x01 || ver[1] != 0x00 || ver[2] != 0x00 || ver[3] != 0x00 {
-        fail DecodeError { message: "unsupported wasm version" }
+        fail DecodeError { message: "unknown binary version" }
     }
 
     let types: Vec<FuncType> = []
+    let imports: Vec<ImportEntry> = []
     let func_type_idxs: Vec<u32> = []
     let funcs: Vec<FuncBody> = []
-    let memories: Vec<MemLimit> = []
+    let tables: Vec<TableType> = []
+    let memories: Vec<Limits> = []
     let globals: Vec<GlobalDef> = []
     let exports: Vec<ExportEntry> = []
+    let start: Option<u32> = .None
+    let elems: Vec<ElemSegment> = []
     let data: Vec<DataSegment> = []
+    let data_count: Option<u32> = .None
+
+    let last_rank: u8 = 0
+    let saw_code_section = false
 
     while c.remaining() > 0 {
         let sec_id = c.read_u8()?
@@ -26,9 +44,18 @@ pub fn decode_module(bytes: Vec<u8>) -> Module fails { DecodeError } {
         let sc = Cursor.new(sec_bytes)
 
         if sec_id == 0 {
-            // Custom section: skip
+            // Custom section: MUST still validate name (valid length + UTF-8)
+            let _name = sc.read_str()?
             continue
-        } else if sec_id == 1 {
+        }
+
+        let rank = section_rank(sec_id, cfg)?
+        if rank <= last_rank {
+            fail DecodeError { message: "junk after last section" }
+        }
+        last_rank = rank
+
+        if sec_id == 1 {
             // Type section
             let count = sc.read_u32_leb()?
             for _ in 0..count {
@@ -37,44 +64,69 @@ pub fn decode_module(bytes: Vec<u8>) -> Module fails { DecodeError } {
                     fail DecodeError { message: "expected functype 0x60" }
                 }
                 let p_count = sc.read_u32_leb()?
+                if p_count.to_u64() > sc.remaining() {
+                    fail DecodeError { message: "unexpected end" }
+                }
                 let params: Vec<ValType> = []
                 for _ in 0..p_count {
-                    params.push(decode_valtype(sc.read_u8()?)?)
+                    params.push(decode_valtype(sc.read_u8()?, cfg)?)
                 }
                 let r_count = sc.read_u32_leb()?
+                if r_count.to_u64() > sc.remaining() {
+                    fail DecodeError { message: "unexpected end" }
+                }
                 let results: Vec<ValType> = []
                 for _ in 0..r_count {
-                    results.push(decode_valtype(sc.read_u8()?)?)
+                    results.push(decode_valtype(sc.read_u8()?, cfg)?)
                 }
                 types.push(FuncType { params, results })
+            }
+        } else if sec_id == 2 {
+            // Import section
+            let count = sc.read_u32_leb()?
+            for _ in 0..count {
+                let mod_name = sc.read_str()?
+                let field_name = sc.read_str()?
+                let kind_byte = sc.read_u8()?
+                let desc = match kind_byte {
+                    0x00 => ImportDesc.Func { type_idx: sc.read_u32_leb()? }
+                    0x01 => ImportDesc.Table { tt: decode_table_type(mut sc)? }
+                    0x02 => ImportDesc.Memory { limits: decode_limits(mut sc, true)? }
+                    0x03 => ImportDesc.Global { gt: decode_global_type(mut sc, cfg)? }
+                    _ => fail DecodeError { message: "malformed import kind" }
+                }
+                imports.push(ImportEntry { module: mod_name, name: field_name, desc })
             }
         } else if sec_id == 3 {
             // Function section
             let count = sc.read_u32_leb()?
+            if count.to_u64() > sc.remaining() {
+                fail DecodeError { message: "unexpected end" }
+            }
             for _ in 0..count {
                 func_type_idxs.push(sc.read_u32_leb()?)
+            }
+        } else if sec_id == 4 {
+            // Table section
+            let count = sc.read_u32_leb()?
+            for _ in 0..count {
+                tables.push(decode_table_type(mut sc)?)
             }
         } else if sec_id == 5 {
             // Memory section
             let count = sc.read_u32_leb()?
             for _ in 0..count {
-                let flags = sc.read_u8()?
-                let min_pages = sc.read_u32_leb()?
-                let max_pages: Option<u32> = if (flags & 1) != 0 {
-                    .Some(sc.read_u32_leb()?)
-                } else {
-                    .None
-                }
-                memories.push(MemLimit { min_pages, max_pages })
+                memories.push(decode_limits(mut sc, true)?)
             }
         } else if sec_id == 6 {
             // Global section
             let count = sc.read_u32_leb()?
             for _ in 0..count {
-                let vt = decode_valtype(sc.read_u8()?)?
-                let mut_flag = sc.read_u8()?
-                let init = decode_const_expr(mut sc)?
-                globals.push(GlobalDef { val_type: vt, mutable: mut_flag == 1, init })
+                let gt = decode_global_type(mut sc, cfg)?
+                let dummy_bt: Vec<Vec<u32>> = []
+                let dummy_v128: Vec<V128Bits> = []
+                let init = decode_instructions(mut sc, cfg, mut dummy_bt, mut dummy_v128, data_count.is_some())?
+                globals.push(GlobalDef { val_type: gt.val_type, mutable: gt.mutable, init })
             }
         } else if sec_id == 7 {
             // Export section
@@ -87,16 +139,52 @@ pub fn decode_module(bytes: Vec<u8>) -> Module fails { DecodeError } {
                     1 => ExportKind.Table
                     2 => ExportKind.Memory
                     3 => ExportKind.Global
-                    _ => fail DecodeError { message: "invalid export kind" }
+                    _ => fail DecodeError { message: "malformed export kind" }
                 }
                 let index = sc.read_u32_leb()?
                 exports.push(ExportEntry { name, kind, index })
             }
+        } else if sec_id == 8 {
+            // Start section
+            start = .Some(sc.read_u32_leb()?)
+        } else if sec_id == 9 {
+            // Element section
+            let count = sc.read_u32_leb()?
+            for _ in 0..count {
+                let flag = sc.read_u32_leb()?
+                let table_idx = if flag == 2 {
+                    sc.read_u32_leb()?
+                } else {
+                    flag
+                }
+                let dummy_bt: Vec<Vec<u32>> = []
+                let dummy_v128: Vec<V128Bits> = []
+                let offset_expr = decode_instructions(mut sc, cfg, mut dummy_bt, mut dummy_v128, data_count.is_some())?
+                if flag == 2 {
+                    let elemkind = sc.read_u8()?
+                    if elemkind != 0x00 {
+                        fail DecodeError { message: "malformed elemkind" }
+                    }
+                }
+                let f_count = sc.read_u32_leb()?
+                if f_count.to_u64() > sc.remaining() {
+                    fail DecodeError { message: "unexpected end" }
+                }
+                let func_idxs: Vec<u32> = []
+                for _ in 0..f_count {
+                    func_idxs.push(sc.read_u32_leb()?)
+                }
+                elems.push(ElemSegment { table_idx, offset_expr, func_idxs, passive: false })
+            }
+        } else if sec_id == 12 {
+            // DataCount section (Wasm 2.0 bulk-memory)
+            data_count = .Some(sc.read_u32_leb()?)
         } else if sec_id == 10 {
             // Code section
+            saw_code_section = true
             let count = sc.read_u32_leb()?
             if count.to_u64() != func_type_idxs.len() {
-                fail DecodeError { message: "function and code section length mismatch" }
+                fail DecodeError { message: "function and code section have inconsistent lengths" }
             }
             for idx in 0..count {
                 let body_size = sc.read_u32_leb()?.to_u64()
@@ -104,85 +192,236 @@ pub fn decode_module(bytes: Vec<u8>) -> Module fails { DecodeError } {
                 let bc = Cursor.new(body_bytes)
                 let local_decl_count = bc.read_u32_leb()?
                 let locals: Vec<ValType> = []
+                let total_locals: u64 = 0
                 for _ in 0..local_decl_count {
                     let n = bc.read_u32_leb()?
-                    let vt = decode_valtype(bc.read_u8()?)?
+                    let vt = decode_valtype(bc.read_u8()?, cfg)?
+                    total_locals += n.to_u64()
+                    if total_locals > 0xFFFF_FFFF || total_locals > 1000000 {
+                        fail DecodeError { message: "too many locals" }
+                    }
                     for _ in 0..n {
                         locals.push(vt)
                     }
                 }
-                let code = decode_instructions(mut bc)?
+                let br_tables: Vec<Vec<u32>> = []
+                let v128_consts: Vec<V128Bits> = []
+                let code = decode_instructions(mut bc, cfg, mut br_tables, mut v128_consts, data_count.is_some())?
+                if bc.remaining() != 0 {
+                    fail DecodeError { message: "section size mismatch" }
+                }
                 funcs.push(FuncBody {
                     type_idx: func_type_idxs[idx.to_u64()]
                     locals
                     code
+                    br_tables
+                    v128_consts
                 })
             }
         } else if sec_id == 11 {
             // Data section
             let count = sc.read_u32_leb()?
-            for _ in 0..count {
-                let mode = sc.read_u32_leb()?
-                if mode != 0 {
-                    fail DecodeError { message: "only active data segments (mode 0) supported in v0.1" }
+            if data_count is .Some(dc) {
+                if count != dc {
+                    fail DecodeError { message: "data count and data section have inconsistent lengths" }
                 }
-                let offset_val = decode_const_expr(mut sc)?
-                let offset = match offset_val {
-                    Val.I32 { v } => i32_to_u32_bits(v)
-                    _ => fail DecodeError { message: "data offset must be i32" }
-                }
-                let len = sc.read_u32_leb()?.to_u64()
-                let seg_bytes = sc.read_bytes(len)?
-                data.push(DataSegment { mem_index: 0, offset, bytes: seg_bytes })
             }
-        } else {
-            // Skip other sections (table/element/start/etc.) for v0.1
-            continue
+            for _ in 0..count {
+                let flag = sc.read_u32_leb()?
+                if !cfg.strict_wasm1 && data_count.is_some() && flag == 1 {
+                    let len = sc.read_u32_leb()?.to_u64()
+                    let seg_bytes = sc.read_bytes(len)?
+                    data.push(DataSegment {
+                        mem_index: 0
+                        offset_expr: []
+                        bytes: seg_bytes
+                        passive: true
+                    })
+                } else if !cfg.strict_wasm1 && data_count.is_some() && flag == 2 {
+                    let mem_index = sc.read_u32_leb()?
+                    let dummy_bt: Vec<Vec<u32>> = []
+                    let dummy_v128: Vec<V128Bits> = []
+                    let offset_expr = decode_instructions(mut sc, cfg, mut dummy_bt, mut dummy_v128, data_count.is_some())?
+                    let len = sc.read_u32_leb()?.to_u64()
+                    let seg_bytes = sc.read_bytes(len)?
+                    data.push(DataSegment { mem_index, offset_expr, bytes: seg_bytes, passive: false })
+                } else {
+                    let dummy_bt: Vec<Vec<u32>> = []
+                    let dummy_v128: Vec<V128Bits> = []
+                    let offset_expr = decode_instructions(mut sc, cfg, mut dummy_bt, mut dummy_v128, data_count.is_some())?
+                    let len = sc.read_u32_leb()?.to_u64()
+                    let seg_bytes = sc.read_bytes(len)?
+                    data.push(DataSegment { mem_index: flag, offset_expr, bytes: seg_bytes, passive: false })
+                }
+            }
+        }
+
+        if sc.remaining() != 0 {
+            fail DecodeError { message: "section size mismatch" }
+        }
+    }
+
+    if !saw_code_section && !func_type_idxs.is_empty() {
+        fail DecodeError { message: "function and code section have inconsistent lengths" }
+    }
+    if data_count is .Some(dc) {
+        if dc.to_u64() != data.len() {
+            fail DecodeError { message: "data count and data section have inconsistent lengths" }
         }
     }
 
     Module {
         types
+        imports
         funcs
+        tables
         memories
         globals
         exports
+        start
+        elems
         data
+        data_count
     }
 }
 
-priv fn decode_valtype(b: u8) -> ValType fails { DecodeError } {
+priv fn section_rank(sec_id: u8, cfg: DecodeConfig) -> u8 fails { DecodeError } {
+    match sec_id {
+        1 => 1
+        2 => 2
+        3 => 3
+        4 => 4
+        5 => 5
+        6 => 6
+        7 => 7
+        8 => 8
+        9 => 9
+        12 => {
+            if cfg.strict_wasm1 {
+                fail DecodeError { message: "malformed section id" }
+            }
+            10
+        }
+        10 => 11
+        11 => 12
+        _ => fail DecodeError { message: "malformed section id" }
+    }
+}
+
+priv fn decode_limits(mut c: Cursor, is_memory: bool) -> Limits fails { DecodeError } {
+    let flags = c.read_u8()?
+    if flags != 0x00 && flags != 0x01 {
+        fail DecodeError { message: "malformed limits flags" }
+    }
+    let min = c.read_u32_leb()?
+    let max: Option<u32> = if flags == 0x01 {
+        .Some(c.read_u32_leb()?)
+    } else {
+        .None
+    }
+    if max is .Some(m) {
+        if min > m {
+            fail DecodeError { message: "size minimum must not be greater than maximum" }
+        }
+        if is_memory && m > MAX_SPEC_PAGES {
+            fail DecodeError { message: "memory size must be at most 65536 pages" }
+        }
+    }
+    if is_memory && min > MAX_SPEC_PAGES {
+        fail DecodeError { message: "memory size must be at most 65536 pages" }
+    }
+    Limits { min, max }
+}
+
+priv fn decode_table_type(mut c: Cursor) -> TableType fails { DecodeError } {
+    let elem = c.read_u8()?
+    if elem != 0x70 {
+        fail DecodeError { message: "malformed reference type" }
+    }
+    let limits = decode_limits(mut c, false)?
+    TableType { elem_type: ElemType.FuncRef, limits }
+}
+
+priv fn decode_global_type(mut c: Cursor, cfg: DecodeConfig) -> GlobalType fails { DecodeError } {
+    let vt = decode_valtype(c.read_u8()?, cfg)?
+    let mut_flag = c.read_u8()?
+    if mut_flag != 0x00 && mut_flag != 0x01 {
+        fail DecodeError { message: "malformed mutability" }
+    }
+    GlobalType { val_type: vt, mutable: mut_flag == 0x01 }
+}
+
+priv fn decode_valtype(b: u8, cfg: DecodeConfig) -> ValType fails { DecodeError } {
     match b {
         0x7F => ValType.I32
         0x7E => ValType.I64
         0x7D => ValType.F32
         0x7C => ValType.F64
-        _ => fail DecodeError { message: "unknown valtype" }
+        0x7B => {
+            if cfg.strict_wasm1 {
+                fail DecodeError { message: "malformed value type" }
+            }
+            ValType.V128
+        }
+        _ => fail DecodeError { message: "malformed value type" }
     }
 }
 
-priv fn decode_blocktype(b: u8) -> BlockType fails { DecodeError } {
+priv fn decode_blocktype(mut c: Cursor, cfg: DecodeConfig) -> BlockType fails { DecodeError } {
+    let b = c.peek_u8()?
     if b == 0x40 {
+        let _ = c.read_u8()?
         return BlockType.Empty
     }
-    let vt = decode_valtype(b)?
-    BlockType.Value { vt }
+    if b == 0x7F {
+        let _ = c.read_u8()?
+        return BlockType.Value { vt: ValType.I32 }
+    }
+    if b == 0x7E {
+        let _ = c.read_u8()?
+        return BlockType.Value { vt: ValType.I64 }
+    }
+    if b == 0x7D {
+        let _ = c.read_u8()?
+        return BlockType.Value { vt: ValType.F32 }
+    }
+    if b == 0x7C {
+        let _ = c.read_u8()?
+        return BlockType.Value { vt: ValType.F64 }
+    }
+    if !cfg.strict_wasm1 && b == 0x7B {
+        let _ = c.read_u8()?
+        return BlockType.Value { vt: ValType.V128 }
+    }
+    if cfg.strict_wasm1 {
+        fail DecodeError { message: "malformed block type" }
+    }
+    let idx = c.read_s33_leb()?
+    if idx < 0 || idx > 0xFFFF_FFFF {
+        fail DecodeError { message: "malformed block type" }
+    }
+    BlockType.TypeIdx { idx: idx.to_u32() }
 }
 
-priv fn decode_const_expr(mut c: Cursor) -> Val fails { DecodeError } {
-    let op = c.read_u8()?
-    let val = if op == 0x41 {
-        Val.I32 { v: c.read_i32_leb()? }
-    } else if op == 0x42 {
-        Val.I64 { v: c.read_i64_leb()? }
-    } else {
-        fail DecodeError { message: "unsupported const expr opcode" }
+priv fn read_memarg(mut c: Cursor) -> (u32, u32) fails { DecodeError } {
+    let align = c.read_u32_leb()?
+    let offset = c.read_u32_leb()?
+    (align, offset)
+}
+
+priv fn read_zero_byte(mut c: Cursor) -> () fails { DecodeError } {
+    let b = c.read_u8()?
+    if b != 0x00 {
+        fail DecodeError { message: "zero byte expected" }
     }
-    let end_op = c.read_u8()?
-    if end_op != 0x0B {
-        fail DecodeError { message: "const expr missing end opcode" }
+}
+
+priv fn read_lane(mut c: Cursor, max_lanes: u8) -> u8 fails { DecodeError } {
+    let lane = c.read_u8()?
+    if lane >= max_lanes {
+        fail DecodeError { message: "invalid lane index" }
     }
-    val
+    lane
 }
 
 @derive(Copy)
@@ -192,28 +431,36 @@ struct PendingBlock {
     else_pc: u64
 }
 
-priv fn decode_instructions(mut c: Cursor) -> Vec<Op> fails { DecodeError } {
+priv fn decode_instructions(
+    mut c: Cursor,
+    cfg: DecodeConfig,
+    mut br_tables: Vec<Vec<u32>>,
+    mut v128_consts: Vec<V128Bits>,
+    has_data_count: bool,
+) -> Vec<Op> fails { DecodeError } {
     let ops: Vec<Op> = []
     let stack: Vec<PendingBlock> = []
+    let saw_final_end = false
+
     while c.remaining() > 0 {
         let byte = c.read_u8()?
         match byte {
             0x00 => ops.push(Op.Unreachable)
             0x01 => ops.push(Op.Nop)
             0x02 => {
-                let bt = decode_blocktype(c.read_u8()?)?
+                let bt = decode_blocktype(mut c, cfg)?
                 let pc = ops.len()
                 ops.push(Op.Block { bt, end_pc: 0 })
                 stack.push(PendingBlock { pc, kind: 0, else_pc: 0 })
             }
             0x03 => {
-                let bt = decode_blocktype(c.read_u8()?)?
+                let bt = decode_blocktype(mut c, cfg)?
                 let pc = ops.len()
                 ops.push(Op.Loop { bt, end_pc: 0 })
                 stack.push(PendingBlock { pc, kind: 1, else_pc: 0 })
             }
             0x04 => {
-                let bt = decode_blocktype(c.read_u8()?)?
+                let bt = decode_blocktype(mut c, cfg)?
                 let pc = ops.len()
                 ops.push(Op.If { bt, else_pc: 0, end_pc: 0 })
                 stack.push(PendingBlock { pc, kind: 2, else_pc: 0 })
@@ -222,9 +469,9 @@ priv fn decode_instructions(mut c: Cursor) -> Vec<Op> fails { DecodeError } {
                 if stack.is_empty() {
                     fail DecodeError { message: "unexpected else" }
                 }
-                let top = stack.pop() catch { NotFound {} => fail DecodeError { message: "else stack underflow" } }
-                if top.kind != 2 {
-                    fail DecodeError { message: "else without matching if" }
+                let top = stack.pop() catch { NotFound {} => fail DecodeError { message: "unexpected else" } }
+                if top.kind != 2 || top.else_pc != 0 {
+                    fail DecodeError { message: "unexpected else" }
                 }
                 let else_pc = ops.len()
                 ops.push(Op.Else { end_pc: 0 })
@@ -234,9 +481,10 @@ priv fn decode_instructions(mut c: Cursor) -> Vec<Op> fails { DecodeError } {
                 let end_pc = ops.len()
                 ops.push(Op.End)
                 if stack.is_empty() {
+                    saw_final_end = true
                     break
                 }
-                let top = stack.pop() catch { NotFound {} => break }
+                let top = stack.pop() catch { NotFound {} => { saw_final_end = true; break } }
                 if top.kind == 0 {
                     if ops[top.pc] is Op.Block { bt, .. } {
                         ops[top.pc] = Op.Block { bt, end_pc }
@@ -256,8 +504,32 @@ priv fn decode_instructions(mut c: Cursor) -> Vec<Op> fails { DecodeError } {
             }
             0x0C => ops.push(Op.Br { depth: c.read_u32_leb()? })
             0x0D => ops.push(Op.BrIf { depth: c.read_u32_leb()? })
+            0x0E => {
+                let n = c.read_u32_leb()?
+                if n.to_u64() > c.remaining() {
+                    fail DecodeError { message: "unexpected end" }
+                }
+                let targets: Vec<u32> = []
+                for _ in 0..n {
+                    targets.push(c.read_u32_leb()?)
+                }
+                let default_depth = c.read_u32_leb()?
+                let table_idx = br_tables.len().to_u32()
+                br_tables.push(targets)
+                ops.push(Op.BrTable { table_idx, default_depth })
+            }
             0x0F => ops.push(Op.Return)
             0x10 => ops.push(Op.Call { func_idx: c.read_u32_leb()? })
+            0x11 => {
+                let type_idx = c.read_u32_leb()?
+                let table_idx = if cfg.strict_wasm1 {
+                    read_zero_byte(mut c)?
+                    0
+                } else {
+                    c.read_u32_leb()?
+                }
+                ops.push(Op.CallIndirect { type_idx, table_idx })
+            }
             0x1A => ops.push(Op.Drop)
             0x1B => ops.push(Op.Select)
             0x20 => ops.push(Op.LocalGet { idx: c.read_u32_leb()? })
@@ -265,36 +537,35 @@ priv fn decode_instructions(mut c: Cursor) -> Vec<Op> fails { DecodeError } {
             0x22 => ops.push(Op.LocalTee { idx: c.read_u32_leb()? })
             0x23 => ops.push(Op.GlobalGet { idx: c.read_u32_leb()? })
             0x24 => ops.push(Op.GlobalSet { idx: c.read_u32_leb()? })
-            0x28 => {
-                let _align = c.read_u32_leb()?
-                let offset = c.read_u32_leb()?
-                ops.push(Op.I32Load { offset })
-            }
-            0x2D => {
-                let _align = c.read_u32_leb()?
-                let offset = c.read_u32_leb()?
-                ops.push(Op.I32Load8U { offset })
-            }
-            0x36 => {
-                let _align = c.read_u32_leb()?
-                let offset = c.read_u32_leb()?
-                ops.push(Op.I32Store { offset })
-            }
-            0x3A => {
-                let _align = c.read_u32_leb()?
-                let offset = c.read_u32_leb()?
-                ops.push(Op.I32Store8 { offset })
-            }
-            0x3F => {
-                let _mem = c.read_u8()?
-                ops.push(Op.MemorySize)
-            }
-            0x40 => {
-                let _mem = c.read_u8()?
-                ops.push(Op.MemoryGrow)
-            }
+            0x28 => { let (align, offset) = read_memarg(mut c)?; ops.push(Op.I32Load { align, offset }) }
+            0x29 => { let (align, offset) = read_memarg(mut c)?; ops.push(Op.I64Load { align, offset }) }
+            0x2A => { let (align, offset) = read_memarg(mut c)?; ops.push(Op.F32Load { align, offset }) }
+            0x2B => { let (align, offset) = read_memarg(mut c)?; ops.push(Op.F64Load { align, offset }) }
+            0x2C => { let (align, offset) = read_memarg(mut c)?; ops.push(Op.I32Load8S { align, offset }) }
+            0x2D => { let (align, offset) = read_memarg(mut c)?; ops.push(Op.I32Load8U { align, offset }) }
+            0x2E => { let (align, offset) = read_memarg(mut c)?; ops.push(Op.I32Load16S { align, offset }) }
+            0x2F => { let (align, offset) = read_memarg(mut c)?; ops.push(Op.I32Load16U { align, offset }) }
+            0x30 => { let (align, offset) = read_memarg(mut c)?; ops.push(Op.I64Load8S { align, offset }) }
+            0x31 => { let (align, offset) = read_memarg(mut c)?; ops.push(Op.I64Load8U { align, offset }) }
+            0x32 => { let (align, offset) = read_memarg(mut c)?; ops.push(Op.I64Load16S { align, offset }) }
+            0x33 => { let (align, offset) = read_memarg(mut c)?; ops.push(Op.I64Load16U { align, offset }) }
+            0x34 => { let (align, offset) = read_memarg(mut c)?; ops.push(Op.I64Load32S { align, offset }) }
+            0x35 => { let (align, offset) = read_memarg(mut c)?; ops.push(Op.I64Load32U { align, offset }) }
+            0x36 => { let (align, offset) = read_memarg(mut c)?; ops.push(Op.I32Store { align, offset }) }
+            0x37 => { let (align, offset) = read_memarg(mut c)?; ops.push(Op.I64Store { align, offset }) }
+            0x38 => { let (align, offset) = read_memarg(mut c)?; ops.push(Op.F32Store { align, offset }) }
+            0x39 => { let (align, offset) = read_memarg(mut c)?; ops.push(Op.F64Store { align, offset }) }
+            0x3A => { let (align, offset) = read_memarg(mut c)?; ops.push(Op.I32Store8 { align, offset }) }
+            0x3B => { let (align, offset) = read_memarg(mut c)?; ops.push(Op.I32Store16 { align, offset }) }
+            0x3C => { let (align, offset) = read_memarg(mut c)?; ops.push(Op.I64Store8 { align, offset }) }
+            0x3D => { let (align, offset) = read_memarg(mut c)?; ops.push(Op.I64Store16 { align, offset }) }
+            0x3E => { let (align, offset) = read_memarg(mut c)?; ops.push(Op.I64Store32 { align, offset }) }
+            0x3F => { read_zero_byte(mut c)?; ops.push(Op.MemorySize { mem_idx: 0 }) }
+            0x40 => { read_zero_byte(mut c)?; ops.push(Op.MemoryGrow { mem_idx: 0 }) }
             0x41 => ops.push(Op.I32Const { v: c.read_i32_leb()? })
             0x42 => ops.push(Op.I64Const { v: c.read_i64_leb()? })
+            0x43 => ops.push(Op.F32Const { bits: c.read_f32_bits()? })
+            0x44 => ops.push(Op.F64Const { bits: c.read_f64_bits()? })
             0x45 => ops.push(Op.I32Eqz)
             0x46 => ops.push(Op.I32Eq)
             0x47 => ops.push(Op.I32Ne)
@@ -310,9 +581,28 @@ priv fn decode_instructions(mut c: Cursor) -> Vec<Op> fails { DecodeError } {
             0x51 => ops.push(Op.I64Eq)
             0x52 => ops.push(Op.I64Ne)
             0x53 => ops.push(Op.I64LtS)
+            0x54 => ops.push(Op.I64LtU)
             0x55 => ops.push(Op.I64GtS)
+            0x56 => ops.push(Op.I64GtU)
             0x57 => ops.push(Op.I64LeS)
+            0x58 => ops.push(Op.I64LeU)
             0x59 => ops.push(Op.I64GeS)
+            0x5A => ops.push(Op.I64GeU)
+            0x5B => ops.push(Op.F32Eq)
+            0x5C => ops.push(Op.F32Ne)
+            0x5D => ops.push(Op.F32Lt)
+            0x5E => ops.push(Op.F32Gt)
+            0x5F => ops.push(Op.F32Le)
+            0x60 => ops.push(Op.F32Ge)
+            0x61 => ops.push(Op.F64Eq)
+            0x62 => ops.push(Op.F64Ne)
+            0x63 => ops.push(Op.F64Lt)
+            0x64 => ops.push(Op.F64Gt)
+            0x65 => ops.push(Op.F64Le)
+            0x66 => ops.push(Op.F64Ge)
+            0x67 => ops.push(Op.I32Clz)
+            0x68 => ops.push(Op.I32Ctz)
+            0x69 => ops.push(Op.I32Popcnt)
             0x6A => ops.push(Op.I32Add)
             0x6B => ops.push(Op.I32Sub)
             0x6C => ops.push(Op.I32Mul)
@@ -326,16 +616,262 @@ priv fn decode_instructions(mut c: Cursor) -> Vec<Op> fails { DecodeError } {
             0x74 => ops.push(Op.I32Shl)
             0x75 => ops.push(Op.I32ShrS)
             0x76 => ops.push(Op.I32ShrU)
+            0x77 => ops.push(Op.I32Rotl)
+            0x78 => ops.push(Op.I32Rotr)
+            0x79 => ops.push(Op.I64Clz)
+            0x7A => ops.push(Op.I64Ctz)
+            0x7B => ops.push(Op.I64Popcnt)
             0x7C => ops.push(Op.I64Add)
             0x7D => ops.push(Op.I64Sub)
             0x7E => ops.push(Op.I64Mul)
             0x7F => ops.push(Op.I64DivS)
+            0x80 => ops.push(Op.I64DivU)
             0x81 => ops.push(Op.I64RemS)
+            0x82 => ops.push(Op.I64RemU)
+            0x83 => ops.push(Op.I64And)
+            0x84 => ops.push(Op.I64Or)
+            0x85 => ops.push(Op.I64Xor)
+            0x86 => ops.push(Op.I64Shl)
+            0x87 => ops.push(Op.I64ShrS)
+            0x88 => ops.push(Op.I64ShrU)
+            0x89 => ops.push(Op.I64Rotl)
+            0x8A => ops.push(Op.I64Rotr)
+            0x8B => ops.push(Op.F32Abs)
+            0x8C => ops.push(Op.F32Neg)
+            0x8D => ops.push(Op.F32Ceil)
+            0x8E => ops.push(Op.F32Floor)
+            0x8F => ops.push(Op.F32Trunc)
+            0x90 => ops.push(Op.F32Nearest)
+            0x91 => ops.push(Op.F32Sqrt)
+            0x92 => ops.push(Op.F32Add)
+            0x93 => ops.push(Op.F32Sub)
+            0x94 => ops.push(Op.F32Mul)
+            0x95 => ops.push(Op.F32Div)
+            0x96 => ops.push(Op.F32Min)
+            0x97 => ops.push(Op.F32Max)
+            0x98 => ops.push(Op.F32Copysign)
+            0x99 => ops.push(Op.F64Abs)
+            0x9A => ops.push(Op.F64Neg)
+            0x9B => ops.push(Op.F64Ceil)
+            0x9C => ops.push(Op.F64Floor)
+            0x9D => ops.push(Op.F64Trunc)
+            0x9E => ops.push(Op.F64Nearest)
+            0x9F => ops.push(Op.F64Sqrt)
+            0xA0 => ops.push(Op.F64Add)
+            0xA1 => ops.push(Op.F64Sub)
+            0xA2 => ops.push(Op.F64Mul)
+            0xA3 => ops.push(Op.F64Div)
+            0xA4 => ops.push(Op.F64Min)
+            0xA5 => ops.push(Op.F64Max)
+            0xA6 => ops.push(Op.F64Copysign)
             0xA7 => ops.push(Op.I32WrapI64)
+            0xA8 => ops.push(Op.I32TruncF32S)
+            0xA9 => ops.push(Op.I32TruncF32U)
+            0xAA => ops.push(Op.I32TruncF64S)
+            0xAB => ops.push(Op.I32TruncF64U)
             0xAC => ops.push(Op.I64ExtendI32S)
             0xAD => ops.push(Op.I64ExtendI32U)
-            _ => fail DecodeError { message: "unsupported opcode 0x${std.text.show(byte)}" }
+            0xAE => ops.push(Op.I64TruncF32S)
+            0xAF => ops.push(Op.I64TruncF32U)
+            0xB0 => ops.push(Op.I64TruncF64S)
+            0xB1 => ops.push(Op.I64TruncF64U)
+            0xB2 => ops.push(Op.F32ConvertI32S)
+            0xB3 => ops.push(Op.F32ConvertI32U)
+            0xB4 => ops.push(Op.F32ConvertI64S)
+            0xB5 => ops.push(Op.F32ConvertI64U)
+            0xB6 => ops.push(Op.F32DemoteF64)
+            0xB7 => ops.push(Op.F64ConvertI32S)
+            0xB8 => ops.push(Op.F64ConvertI32U)
+            0xB9 => ops.push(Op.F64ConvertI64S)
+            0xBA => ops.push(Op.F64ConvertI64U)
+            0xBB => ops.push(Op.F64PromoteF32)
+            0xBC => ops.push(Op.I32ReinterpretF32)
+            0xBD => ops.push(Op.I64ReinterpretF64)
+            0xBE => ops.push(Op.F32ReinterpretI32)
+            0xBF => ops.push(Op.F64ReinterpretI64)
+            0xC0 => {
+                if cfg.strict_wasm1 { fail DecodeError { message: "illegal opcode" } }
+                ops.push(Op.I32Extend8S)
+            }
+            0xC1 => {
+                if cfg.strict_wasm1 { fail DecodeError { message: "illegal opcode" } }
+                ops.push(Op.I32Extend16S)
+            }
+            0xC2 => {
+                if cfg.strict_wasm1 { fail DecodeError { message: "illegal opcode" } }
+                ops.push(Op.I64Extend8S)
+            }
+            0xC3 => {
+                if cfg.strict_wasm1 { fail DecodeError { message: "illegal opcode" } }
+                ops.push(Op.I64Extend16S)
+            }
+            0xC4 => {
+                if cfg.strict_wasm1 { fail DecodeError { message: "illegal opcode" } }
+                ops.push(Op.I64Extend32S)
+            }
+            0xFC => {
+                if cfg.strict_wasm1 { fail DecodeError { message: "illegal opcode" } }
+                let sub = c.read_u32_leb()?
+                match sub {
+                    0 => ops.push(Op.I32TruncSatF32S)
+                    1 => ops.push(Op.I32TruncSatF32U)
+                    2 => ops.push(Op.I32TruncSatF64S)
+                    3 => ops.push(Op.I32TruncSatF64U)
+                    4 => ops.push(Op.I64TruncSatF32S)
+                    5 => ops.push(Op.I64TruncSatF32U)
+                    6 => ops.push(Op.I64TruncSatF64S)
+                    7 => ops.push(Op.I64TruncSatF64U)
+                    8 => {
+                        if !has_data_count {
+                            fail DecodeError { message: "data count section required" }
+                        }
+                        let data_idx = c.read_u32_leb()?
+                        read_zero_byte(mut c)?
+                        ops.push(Op.MemoryInit { data_idx, mem_idx: 0 })
+                    }
+                    9 => {
+                        if !has_data_count {
+                            fail DecodeError { message: "data count section required" }
+                        }
+                        let data_idx = c.read_u32_leb()?
+                        ops.push(Op.DataDrop { data_idx })
+                    }
+                    10 => {
+                        read_zero_byte(mut c)?
+                        read_zero_byte(mut c)?
+                        ops.push(Op.MemoryCopy { dst_mem: 0, src_mem: 0 })
+                    }
+                    11 => {
+                        read_zero_byte(mut c)?
+                        ops.push(Op.MemoryFill { mem_idx: 0 })
+                    }
+                    _ => fail DecodeError { message: "illegal 0xFC sub-opcode ${std.text.show(sub)}" }
+                }
+            }
+            0xFD => {
+                if cfg.strict_wasm1 { fail DecodeError { message: "illegal opcode" } }
+                let sub = c.read_u32_leb()?
+                let simd_op = decode_simd_op(mut c, sub, mut v128_consts)?
+                ops.push(simd_op)
+            }
+            _ => fail DecodeError { message: "illegal opcode 0x${std.text.show(byte)}" }
         }
     }
+
+    if !saw_final_end || !stack.is_empty() {
+        fail DecodeError { message: "unexpected end of section or function" }
+    }
     ops
+}
+
+priv fn decode_simd_op(
+    mut c: Cursor,
+    sub: u32,
+    mut v128_consts: Vec<V128Bits>,
+) -> Op fails { DecodeError } {
+    match sub {
+        0 => { let (align, offset) = read_memarg(mut c)?; Op.V128Load { align, offset } }
+        9 => { let (align, offset) = read_memarg(mut c)?; Op.V128Load32Splat { align, offset } }
+        11 => { let (align, offset) = read_memarg(mut c)?; Op.V128Store { align, offset } }
+        12 => {
+            let bits = c.read_v128_bits()?
+            let idx = v128_consts.len().to_u32()
+            v128_consts.push(bits)
+            Op.V128Const { idx }
+        }
+        13 => {
+            let lanes = c.read_bytes(16)?
+            let lo: u64 = 0
+            let hi: u64 = 0
+            for i in 0..16 {
+                let l = lanes[i]
+                if l >= 32 {
+                    fail DecodeError { message: "invalid shuffle lane index" }
+                }
+                if i < 8 {
+                    lo = lo | (l.to_u64() << (i * 8))
+                } else {
+                    hi = hi | (l.to_u64() << ((i - 8) * 8))
+                }
+            }
+            let idx = v128_consts.len().to_u32()
+            v128_consts.push(V128Bits { lo, hi })
+            Op.I8x16Shuffle { idx }
+        }
+        14 => Op.I8x16Swizzle
+        15 => Op.I8x16Splat
+        16 => Op.I16x8Splat
+        17 => Op.I32x4Splat
+        18 => Op.I64x2Splat
+        21 => Op.I8x16ExtractLaneS { lane: read_lane(mut c, 16)? }
+        22 => Op.I8x16ExtractLaneU { lane: read_lane(mut c, 16)? }
+        23 => Op.I8x16ReplaceLane { lane: read_lane(mut c, 16)? }
+        24 => Op.I16x8ExtractLaneS { lane: read_lane(mut c, 8)? }
+        25 => Op.I16x8ExtractLaneU { lane: read_lane(mut c, 8)? }
+        26 => Op.I16x8ReplaceLane { lane: read_lane(mut c, 8)? }
+        27 => Op.I32x4ExtractLane { lane: read_lane(mut c, 4)? }
+        28 => Op.I32x4ReplaceLane { lane: read_lane(mut c, 4)? }
+        29 => Op.I64x2ExtractLane { lane: read_lane(mut c, 2)? }
+        30 => Op.I64x2ReplaceLane { lane: read_lane(mut c, 2)? }
+        35 => Op.I8x16Eq
+        36 => Op.I8x16Ne
+        37 => Op.I8x16LtS
+        38 => Op.I8x16LtU
+        39 => Op.I8x16GtS
+        40 => Op.I8x16GtU
+        41 => Op.I8x16LeS
+        42 => Op.I8x16LeU
+        43 => Op.I8x16GeS
+        44 => Op.I8x16GeU
+        77 => Op.V128Not
+        78 => Op.V128And
+        79 => Op.V128Andnot
+        80 => Op.V128Or
+        81 => Op.V128Xor
+        82 => Op.V128Bitselect
+        83 => Op.V128AnyTrue
+        87 => {
+            let (align, offset) = read_memarg(mut c)?
+            let lane = read_lane(mut c, 2)?
+            Op.V128Load64Lane { align, offset, lane }
+        }
+        91 => {
+            let (align, offset) = read_memarg(mut c)?
+            let lane = read_lane(mut c, 2)?
+            Op.V128Store64Lane { align, offset, lane }
+        }
+        93 => {
+            let (align, offset) = read_memarg(mut c)?
+            Op.V128Load64Zero { align, offset }
+        }
+        97 => Op.I8x16Neg
+        99 => Op.I8x16AllTrue
+        100 => Op.I8x16Bitmask
+        107 => Op.I8x16Shl
+        108 => Op.I8x16ShrS
+        109 => Op.I8x16ShrU
+        110 => Op.I8x16Add
+        113 => Op.I8x16Sub
+        115 => Op.I8x16SubSatU
+        118 => Op.I8x16MinS
+        119 => Op.I8x16MinU
+        120 => Op.I8x16MaxS
+        121 => Op.I8x16MaxU
+        137 => Op.I16x8ExtendLowI8x16U
+        138 => Op.I16x8ExtendHighI8x16U
+        139 => Op.I16x8Shl
+        140 => Op.I16x8ShrS
+        141 => Op.I16x8ShrU
+        142 => Op.I16x8Add
+        145 => Op.I16x8Sub
+        149 => Op.I16x8Mul
+        171 => Op.I32x4Shl
+        173 => Op.I32x4ShrU
+        174 => Op.I32x4Add
+        181 => Op.I32x4Mul
+        186 => Op.I32x4DotI16x8S
+        203 => Op.I64x2Shl
+        206 => Op.I64x2Add
+        _ => fail DecodeError { message: "unsupported 0xFD SIMD opcode ${std.text.show(sub)}" }
+    }
 }

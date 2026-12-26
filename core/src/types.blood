@@ -6,12 +6,22 @@ pub enum ValType {
     I64
     F32
     F64
+    V128
+}
+
+@derive(Copy, Eq, Show)
+pub struct V128Bits {
+    lo: u64
+    hi: u64
 }
 
 @derive(Copy, Eq, Show)
 pub enum Val {
     I32 { v: i32 }
     I64 { v: i64 }
+    F32 { bits: u32 }
+    F64 { bits: u64 }
+    V128 { lo: u64, hi: u64 }
 }
 
 @derive(Copy, Eq, Show)
@@ -20,6 +30,43 @@ pub enum ExportKind {
     Table
     Memory
     Global
+}
+
+@derive(Copy, Eq, Show)
+pub struct Limits {
+    min: u32
+    max: Option<u32>
+}
+
+@derive(Copy, Eq, Show)
+pub enum ElemType {
+    FuncRef
+}
+
+@derive(Copy, Eq, Show)
+pub struct TableType {
+    elem_type: ElemType
+    limits: Limits
+}
+
+@derive(Copy, Eq, Show)
+pub struct GlobalType {
+    val_type: ValType
+    mutable: bool
+}
+
+@derive(Copy, Eq, Show)
+pub enum ImportDesc {
+    Func { type_idx: u32 }
+    Table { tt: TableType }
+    Memory { limits: Limits }
+    Global { gt: GlobalType }
+}
+
+pub struct ImportEntry {
+    module: str
+    name: str
+    desc: ImportDesc
 }
 
 pub struct FuncType {
@@ -36,28 +83,33 @@ pub struct ExportEntry {
 pub struct GlobalDef {
     val_type: ValType
     mutable: bool
-    init: Val
+    init: Vec<Op>
 }
 
-pub struct MemLimit {
-    min_pages: u32
-    max_pages: Option<u32>
+pub struct ElemSegment {
+    table_idx: u32
+    offset_expr: Vec<Op>
+    func_idxs: Vec<u32>
+    passive: bool
 }
 
 pub struct DataSegment {
     mem_index: u32
-    offset: u32
+    offset_expr: Vec<Op>
     bytes: Vec<u8>
+    passive: bool
 }
 
 @derive(Copy, Eq, Show)
 pub enum BlockType {
     Empty
     Value { vt: ValType }
+    TypeIdx { idx: u32 }
 }
 
 @derive(Copy, Eq, Show)
 pub enum Op {
+    // Control (0x00..0x11)
     Unreachable
     Nop
     Block { bt: BlockType, end_pc: u64 }
@@ -67,23 +119,56 @@ pub enum Op {
     End
     Br { depth: u32 }
     BrIf { depth: u32 }
+    BrTable { table_idx: u32, default_depth: u32 }
     Return
     Call { func_idx: u32 }
+    CallIndirect { type_idx: u32, table_idx: u32 }
+
+    // Parametric (0x1A..0x1B)
     Drop
     Select
+
+    // Variable (0x20..0x24)
     LocalGet { idx: u32 }
     LocalSet { idx: u32 }
     LocalTee { idx: u32 }
     GlobalGet { idx: u32 }
     GlobalSet { idx: u32 }
-    I32Load { offset: u32 }
-    I32Load8U { offset: u32 }
-    I32Store { offset: u32 }
-    I32Store8 { offset: u32 }
-    MemorySize
-    MemoryGrow
+
+    // Memory (0x28..0x40)
+    I32Load { align: u32, offset: u32 }
+    I64Load { align: u32, offset: u32 }
+    F32Load { align: u32, offset: u32 }
+    F64Load { align: u32, offset: u32 }
+    I32Load8S { align: u32, offset: u32 }
+    I32Load8U { align: u32, offset: u32 }
+    I32Load16S { align: u32, offset: u32 }
+    I32Load16U { align: u32, offset: u32 }
+    I64Load8S { align: u32, offset: u32 }
+    I64Load8U { align: u32, offset: u32 }
+    I64Load16S { align: u32, offset: u32 }
+    I64Load16U { align: u32, offset: u32 }
+    I64Load32S { align: u32, offset: u32 }
+    I64Load32U { align: u32, offset: u32 }
+    I32Store { align: u32, offset: u32 }
+    I64Store { align: u32, offset: u32 }
+    F32Store { align: u32, offset: u32 }
+    F64Store { align: u32, offset: u32 }
+    I32Store8 { align: u32, offset: u32 }
+    I32Store16 { align: u32, offset: u32 }
+    I64Store8 { align: u32, offset: u32 }
+    I64Store16 { align: u32, offset: u32 }
+    I64Store32 { align: u32, offset: u32 }
+    MemorySize { mem_idx: u32 }
+    MemoryGrow { mem_idx: u32 }
+
+    // Constants (0x41..0x44)
     I32Const { v: i32 }
     I64Const { v: i64 }
+    F32Const { bits: u32 }
+    F64Const { bits: u64 }
+
+    // Comparisons (0x45..0x66)
     I32Eqz
     I32Eq
     I32Ne
@@ -99,9 +184,30 @@ pub enum Op {
     I64Eq
     I64Ne
     I64LtS
+    I64LtU
     I64GtS
+    I64GtU
     I64LeS
+    I64LeU
     I64GeS
+    I64GeU
+    F32Eq
+    F32Ne
+    F32Lt
+    F32Gt
+    F32Le
+    F32Ge
+    F64Eq
+    F64Ne
+    F64Lt
+    F64Gt
+    F64Le
+    F64Ge
+
+    // i32 Numeric (0x67..0x78)
+    I32Clz
+    I32Ctz
+    I32Popcnt
     I32Add
     I32Sub
     I32Mul
@@ -115,32 +221,212 @@ pub enum Op {
     I32Shl
     I32ShrS
     I32ShrU
+    I32Rotl
+    I32Rotr
+
+    // i64 Numeric (0x79..0x8A)
+    I64Clz
+    I64Ctz
+    I64Popcnt
     I64Add
     I64Sub
     I64Mul
     I64DivS
+    I64DivU
     I64RemS
+    I64RemU
+    I64And
+    I64Or
+    I64Xor
+    I64Shl
+    I64ShrS
+    I64ShrU
+    I64Rotl
+    I64Rotr
+
+    // f32 Numeric (0x8B..0x98)
+    F32Abs
+    F32Neg
+    F32Ceil
+    F32Floor
+    F32Trunc
+    F32Nearest
+    F32Sqrt
+    F32Add
+    F32Sub
+    F32Mul
+    F32Div
+    F32Min
+    F32Max
+    F32Copysign
+
+    // f64 Numeric (0x99..0xA6)
+    F64Abs
+    F64Neg
+    F64Ceil
+    F64Floor
+    F64Trunc
+    F64Nearest
+    F64Sqrt
+    F64Add
+    F64Sub
+    F64Mul
+    F64Div
+    F64Min
+    F64Max
+    F64Copysign
+
+    // Conversions (0xA7..0xBF)
     I32WrapI64
+    I32TruncF32S
+    I32TruncF32U
+    I32TruncF64S
+    I32TruncF64U
     I64ExtendI32S
     I64ExtendI32U
+    I64TruncF32S
+    I64TruncF32U
+    I64TruncF64S
+    I64TruncF64U
+    F32ConvertI32S
+    F32ConvertI32U
+    F32ConvertI64S
+    F32ConvertI64U
+    F32DemoteF64
+    F64ConvertI32S
+    F64ConvertI32U
+    F64ConvertI64S
+    F64ConvertI64U
+    F64PromoteF32
+    I32ReinterpretF32
+    I64ReinterpretF64
+    F32ReinterpretI32
+    F64ReinterpretI64
+
+    // Sign-extension (0xC0..0xC4)
+    I32Extend8S
+    I32Extend16S
+    I64Extend8S
+    I64Extend16S
+    I64Extend32S
+
+    // 0xFC prefixed: saturating truncs + bulk memory
+    I32TruncSatF32S
+    I32TruncSatF32U
+    I32TruncSatF64S
+    I32TruncSatF64U
+    I64TruncSatF32S
+    I64TruncSatF32U
+    I64TruncSatF64S
+    I64TruncSatF64U
+    MemoryInit { data_idx: u32, mem_idx: u32 }
+    DataDrop { data_idx: u32 }
+    MemoryCopy { dst_mem: u32, src_mem: u32 }
+    MemoryFill { mem_idx: u32 }
+
+    // 0xFD prefixed: Wasm SIMD (v128 integer/bit ops for bloodkit.wasm)
+    V128Load { align: u32, offset: u32 }
+    V128Load32Splat { align: u32, offset: u32 }
+    V128Store { align: u32, offset: u32 }
+    V128Const { idx: u32 }
+    I8x16Shuffle { idx: u32 }
+    I8x16Swizzle
+    I8x16Splat
+    I16x8Splat
+    I32x4Splat
+    I64x2Splat
+    I8x16ExtractLaneS { lane: u8 }
+    I8x16ExtractLaneU { lane: u8 }
+    I8x16ReplaceLane { lane: u8 }
+    I16x8ExtractLaneS { lane: u8 }
+    I16x8ExtractLaneU { lane: u8 }
+    I16x8ReplaceLane { lane: u8 }
+    I32x4ExtractLane { lane: u8 }
+    I32x4ReplaceLane { lane: u8 }
+    I64x2ExtractLane { lane: u8 }
+    I64x2ReplaceLane { lane: u8 }
+    I8x16Eq
+    I8x16Ne
+    I8x16LtS
+    I8x16LtU
+    I8x16GtS
+    I8x16GtU
+    I8x16LeS
+    I8x16LeU
+    I8x16GeS
+    I8x16GeU
+    V128Not
+    V128And
+    V128Andnot
+    V128Or
+    V128Xor
+    V128Bitselect
+    V128AnyTrue
+    V128Load64Lane { align: u32, offset: u32, lane: u8 }
+    V128Store64Lane { align: u32, offset: u32, lane: u8 }
+    V128Load64Zero { align: u32, offset: u32 }
+    I8x16Neg
+    I8x16AllTrue
+    I8x16Bitmask
+    I8x16Shl
+    I8x16ShrS
+    I8x16ShrU
+    I8x16Add
+    I8x16Sub
+    I8x16SubSatU
+    I8x16MinS
+    I8x16MinU
+    I8x16MaxS
+    I8x16MaxU
+    I16x8ExtendLowI8x16U
+    I16x8ExtendHighI8x16U
+    I16x8Shl
+    I16x8ShrS
+    I16x8ShrU
+    I16x8Add
+    I16x8Sub
+    I16x8Mul
+    I32x4Shl
+    I32x4ShrU
+    I32x4Add
+    I32x4Mul
+    I32x4DotI16x8S
+    I64x2Shl
+    I64x2Add
 }
 
 pub struct FuncBody {
     type_idx: u32
     locals: Vec<ValType>
     code: Vec<Op>
+    br_tables: Vec<Vec<u32>>
+    v128_consts: Vec<V128Bits>
 }
 
 pub struct Module {
     types: Vec<FuncType>
+    imports: Vec<ImportEntry>
     funcs: Vec<FuncBody>
-    memories: Vec<MemLimit>
+    tables: Vec<TableType>
+    memories: Vec<Limits>
     globals: Vec<GlobalDef>
     exports: Vec<ExportEntry>
+    start: Option<u32>
+    elems: Vec<ElemSegment>
     data: Vec<DataSegment>
+    data_count: Option<u32>
+}
+
+@derive(Copy, Eq, Show)
+pub struct DecodeConfig {
+    strict_wasm1: bool
 }
 
 pub struct DecodeError {
+    message: str
+}
+
+pub struct ValidationError {
     message: str
 }
 

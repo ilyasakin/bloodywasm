@@ -30,3 +30,207 @@ test "div by zero traps cleanly" {
     assert !r.ok
     assert r.trap_kind == "integer_divide_by_zero"
 }
+
+test "strict decoder rejects malformed modules" {
+    // Bad magic
+    let r1 = run(RunRequest { wasm_hex: "0061736e01000000", mode: "decode", strict_wasm1: true })
+    assert !r1.ok
+    assert r1.trap_kind == "decode_error"
+
+    // Bad version
+    let r2 = run(RunRequest { wasm_hex: "0061736d02000000", mode: "decode", strict_wasm1: true })
+    assert !r2.ok
+    assert r2.trap_kind == "decode_error"
+
+    // Out-of-order sections (Export 7 before Type 1)
+    let r3 = run(RunRequest { wasm_hex: "0061736d01000000070100010100", mode: "decode", strict_wasm1: true })
+    assert !r3.ok
+    assert r3.trap_kind == "decode_error"
+
+    // Invalid UTF-8 in custom section name
+    let r4 = run(RunRequest { wasm_hex: "0061736d01000000000302fffe", mode: "decode", strict_wasm1: true })
+    assert !r4.ok
+    assert r4.trap_kind == "decode_error"
+
+    // Overlong u32 LEB128 (6 bytes) in section size
+    let r5 = run(RunRequest { wasm_hex: "0061736d0100000001808080808000", mode: "decode", strict_wasm1: true })
+    assert !r5.ok
+    assert r5.trap_kind == "decode_error"
+
+    // Invalid unused upper bits in 5-byte u32 LEB128 (0x10 at byte 4)
+    let r6 = run(RunRequest { wasm_hex: "0061736d0100000001058080808010", mode: "decode", strict_wasm1: true })
+    assert !r6.ok
+    assert r6.trap_kind == "decode_error"
+
+    // Non-zero reserved byte on memory.size
+    let r7 = run(RunRequest {
+        wasm_hex: "0061736d010000000105016000017f0302010005030100010a060104003f010b"
+        mode: "decode"
+        strict_wasm1: true
+    })
+    assert !r7.ok
+    assert r7.trap_kind == "decode_error"
+}
+
+test "f32 and f64 bit-exact JSON round-trip" {
+    // (module (func (export "fadd") (param f32 f32) (result f32) local.get 0 local.get 1 f32.add))
+    let hex = "0061736d0100000001070160027d7d017d03020100070801046661646400000a0901070020002001920b"
+    // 1.5f (0x3fc00000 = 1069547520) + 2.25f (0x40100000 = 1074790400) = 3.75f (0x40700000 = 1081081856)
+    let r = run(RunRequest {
+        wasm_hex: hex
+        export: "fadd"
+        args: [
+            JsonVal { kind: "f32", value: "1069547520" }
+            JsonVal { kind: "f32", value: "1074790400" }
+        ]
+    })
+    assert r.ok
+    assert r.results.len() == 1
+    assert r.results[0].kind == "f32"
+    assert r.results[0].value == "1081081856"
+}
+
+test "tables elem and call_indirect" {
+    // (module
+    //   (type (func (result i32)))
+    //   (type (func (param i32) (result i32)))
+    //   (func (type 0) i32.const 111)
+    //   (func (type 1) (export "dispatch") local.get 0 call_indirect (type 0))
+    //   (table 2 funcref)
+    //   (elem (i32.const 1) 0))
+    let hex = "0061736d01000000010a026000017f60017f017f0303020001040401700002070c0108646973706174636800010907010041010b01000a0f02050041ef000b070020001100000b"
+    let r = run(RunRequest {
+        wasm_hex: hex
+        mode: "session"
+        actions: [
+            SessionAction { op: "invoke", export: "dispatch", args: [JsonVal { kind: "i32", value: "1" }] }
+            SessionAction { op: "invoke", export: "dispatch", args: [JsonVal { kind: "i32", value: "0" }] }
+            SessionAction { op: "invoke", export: "dispatch", args: [JsonVal { kind: "i32", value: "5" }] }
+        ]
+    })
+    assert r.ok
+    assert r.action_results.len() == 3
+    assert r.action_results[0].ok
+    assert r.action_results[0].results[0].value == "111"
+    assert !r.action_results[1].ok
+    assert r.action_results[1].trap_kind == "uninitialized_element"
+    assert !r.action_results[2].ok
+    assert r.action_results[2].trap_kind == "undefined_element"
+}
+
+test "br_table dispatch" {
+    // (module (func (export "sw") (param i32) (result i32)
+    //   (block $d (block $b1 (block $b0
+    //     local.get 0 br_table $b0 $b1 $d
+    //   ) i32.const 10 return) i32.const 20 return) i32.const 30))
+    let hex = "0061736d0100000001060160017f017f0302010007060102737700000a1c011a0002400240024020000e020001020b410a0f0b41140f0b411e0b"
+    let r = run(RunRequest {
+        wasm_hex: hex
+        mode: "session"
+        actions: [
+            SessionAction { op: "invoke", export: "sw", args: [JsonVal { kind: "i32", value: "0" }] }
+            SessionAction { op: "invoke", export: "sw", args: [JsonVal { kind: "i32", value: "1" }] }
+            SessionAction { op: "invoke", export: "sw", args: [JsonVal { kind: "i32", value: "99" }] }
+        ]
+    })
+    assert r.ok
+    assert r.action_results[0].results[0].value == "10"
+    assert r.action_results[1].results[0].value == "20"
+    assert r.action_results[2].results[0].value == "30"
+}
+
+test "stateful session memory write/read and step references" {
+    // (module
+    //   (memory (export "memory") 1)
+    //   (global $g (export "g") (mut i32) (i32.const 10))
+    //   (func (export "bump") (param i32) (result i32)
+    //     global.get $g local.get 0 i32.add global.set $g
+    //     global.get $g)
+    //   (func (export "copy_mem") (param i32 i32 i32)
+    //     local.get 0 local.get 1 local.get 2 memory.copy 0 0))
+    let hex = "0061736d01000000010c0260017f017f60037f7f7f00030302000105030100010606017f01410a0b072004066d656d6f72790200016703000462756d70000008636f70795f6d656d00010a1a020b00230020006a240023000b0c00200020012002fc0a00000b"
+    let r = run(RunRequest {
+        wasm_hex: hex
+        mode: "session"
+        actions: [
+            SessionAction { op: "invoke", export: "bump", args: [JsonVal { kind: "i32", value: "54" }] }
+            SessionAction { op: "get_global", export: "g" }
+            SessionAction { op: "mem_write_hex", addr_from_step: 0, data_hex: "deadbeef" }
+            SessionAction {
+                op: "invoke"
+                export: "copy_mem"
+                args: [
+                    JsonVal { kind: "i32", value: "128" }
+                    JsonVal { kind: "i32", value: "$0" }
+                    JsonVal { kind: "i32", value: "4" }
+                ]
+            }
+            SessionAction { op: "mem_read_hex", addr: 128, len: 4 }
+        ]
+    })
+    assert r.ok
+    assert r.action_results.len() == 5
+    assert r.action_results[0].results[0].value == "64"
+    assert r.action_results[1].results[0].value == "64"
+    assert r.action_results[2].ok
+    assert r.action_results[3].ok
+    assert r.action_results[4].ok
+    assert r.action_results[4].data_hex == "deadbeef"
+}
+
+test "linear memory widths and overlapping copy_within and fill" {
+    let m = LinearMemory.new(1, .Some(2)) catch {
+        Trap { .. } => { assert false; return }
+    }
+    try {
+        m.store_u8(0, 0xFE)?
+        assert m.load_i32_8s(0)? == -2
+        assert m.load_i32_8u(0)? == 254
+        m.store_u16(2, 0xFF80)?
+        assert m.load_i32_16s(2)? == -128
+        assert m.load_i32_16u(2)? == 65408
+        m.store_u32(8, 0x8000_0001)?
+        assert m.load_i64_32s(8)? == -2147483647
+        assert m.load_i64_32u(8)? == 2147483649
+        m.fill(100, 0xAA, 4)?
+        m.copy_within(102, 100, 4)?
+        assert m.load_u8(105)? == 0xAA
+    } catch {
+        Trap { .. } => { assert false }
+    }
+}
+
+test "start section runs during instantiation" {
+    // (module
+    //   (global $g (export "g") (mut i32) (i32.const 0))
+    //   (func $init i32.const 77 global.set $g)
+    //   (start $init))
+    let hex = "0061736d01000000010401600000030201000606017f0141000b070501016703000801000a0901070041cd0024000b"
+    let r = run(RunRequest {
+        wasm_hex: hex
+        mode: "session"
+        actions: [
+            SessionAction { op: "get_global", export: "g" }
+        ]
+    })
+    assert r.ok
+    assert r.action_results.len() == 1
+    assert r.action_results[0].results[0].value == "77"
+}
+
+test "simd i8x16 splat add bitmask" {
+    // (module (func (export "simdt") (result i32)
+    //   i32.const 127 i8x16.splat
+    //   i32.const 1 i8x16.splat
+    //   i8x16.add
+    //   i8x16.bitmask))
+    // 127 + 1 = 128 (0x80) in all 16 lanes => bitmask = 0xFFFF = 65535
+    let hex = "0061736d010000000105016000017f030201000709010573696d647400000a11010f0041ff00fd0f4101fd0ffd6efd640b"
+    let r = run(RunRequest {
+        wasm_hex: hex
+        export: "simdt"
+    })
+    assert r.ok
+    assert r.results.len() == 1
+    assert r.results[0].value == "65535"
+}

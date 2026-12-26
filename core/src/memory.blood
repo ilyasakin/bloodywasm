@@ -1,7 +1,8 @@
 namespace bloodywasm
 
 pub const PAGE_SIZE: u64 = 65536
-pub const MAX_PAGES: u32 = 1024
+pub const MAX_SPEC_PAGES: u32 = 65536
+pub const MAX_HOST_PAGES: u32 = 2048
 
 pub struct LinearMemory {
     data: Vec<u8>
@@ -9,17 +10,20 @@ pub struct LinearMemory {
     max_pages: u32
 }
 
-pub fn LinearMemory.new(min_pages: u32, max_opt: Option<u32>) -> LinearMemory {
-    let max_p = match max_opt {
-        .Some(m) => if m < MAX_PAGES { m } else { MAX_PAGES }
-        .None => MAX_PAGES
+pub fn LinearMemory.new(min_pages: u32, max_opt: Option<u32>) -> LinearMemory fails { Trap } {
+    let spec_max = match max_opt {
+        .Some(m) => if m < MAX_SPEC_PAGES { m } else { MAX_SPEC_PAGES }
+        .None => MAX_SPEC_PAGES
+    }
+    if min_pages > MAX_HOST_PAGES {
+        fail Trap { kind: "out_of_memory", message: "initial memory exceeds host limit" }
     }
     let total = min_pages.to_u64() * PAGE_SIZE
     let data = Vec.filled<u8>(total, 0)
     LinearMemory {
         data
         pages: min_pages
-        max_pages: max_p
+        max_pages: spec_max
     }
 }
 
@@ -27,9 +31,13 @@ pub fn LinearMemory.size_pages(m: LinearMemory) -> u32 {
     m.pages
 }
 
+pub fn LinearMemory.byte_len(m: LinearMemory) -> u64 {
+    m.data.len()
+}
+
 pub fn LinearMemory.grow(mut m: LinearMemory, delta: u32) -> i32 {
     let new_pages = m.pages.to_u64() + delta.to_u64()
-    if new_pages > m.max_pages.to_u64() {
+    if new_pages > m.max_pages.to_u64() || new_pages > MAX_HOST_PAGES.to_u64() {
         return -1
     }
     let old = m.pages
@@ -38,53 +46,223 @@ pub fn LinearMemory.grow(mut m: LinearMemory, delta: u32) -> i32 {
         m.data.push(0)
     }
     m.pages = new_pages.to_u32()
-    old.to_i32()
+    u32_bits_to_i32(old)
+}
+
+pub fn LinearMemory.check_range(m: LinearMemory, addr: u64, width: u64) -> () fails { Trap } {
+    if width > m.data.len() || addr > m.data.len() - width {
+        fail Trap { kind: "out_of_bounds_memory", message: "out of bounds memory access" }
+    }
 }
 
 pub fn LinearMemory.init_bytes(mut m: LinearMemory, offset: u32, bytes: Vec<u8>) -> () fails { Trap } {
     let start = offset.to_u64()
-    let end = start + bytes.len()
-    if end > m.data.len() {
-        fail Trap { kind: "out_of_bounds_memory", message: "data segment out of bounds" }
-    }
+    m.check_range(start, bytes.len())?
     for i in 0..bytes.len() {
         m.data[start + i] = bytes[i]
     }
 }
 
-pub fn LinearMemory.load_u8(m: LinearMemory, addr: u64) -> u8 fails { Trap } {
-    if addr >= m.data.len() {
-        fail Trap { kind: "out_of_bounds_memory", message: "out of bounds memory access" }
+pub fn LinearMemory.read_slice(m: LinearMemory, addr: u32, len: u32) -> Vec<u8> fails { Trap } {
+    let start = addr.to_u64()
+    let n = len.to_u64()
+    m.check_range(start, n)?
+    let out = Vec.with_capacity<u8>(n)
+    for i in 0..n {
+        out.push(m.data[start + i])
     }
+    out
+}
+
+pub fn LinearMemory.write_slice(mut m: LinearMemory, addr: u32, bytes: Vec<u8>) -> () fails { Trap } {
+    m.init_bytes(addr, bytes)?
+}
+
+pub fn LinearMemory.copy_within(mut m: LinearMemory, dst: u32, src: u32, len: u32) -> () fails { Trap } {
+    let d = dst.to_u64()
+    let s = src.to_u64()
+    let n = len.to_u64()
+    m.check_range(d, n)?
+    m.check_range(s, n)?
+    if n == 0 || d == s {
+        return ()
+    }
+    if d < s {
+        for i in 0..n {
+            m.data[d + i] = m.data[s + i]
+        }
+    } else {
+        let i = n
+        while i > 0 {
+            i -= 1
+            m.data[d + i] = m.data[s + i]
+        }
+    }
+}
+
+pub fn LinearMemory.fill(mut m: LinearMemory, dst: u32, val: u8, len: u32) -> () fails { Trap } {
+    let d = dst.to_u64()
+    let n = len.to_u64()
+    m.check_range(d, n)?
+    for i in 0..n {
+        m.data[d + i] = val
+    }
+}
+
+// --- Loads ---
+
+pub fn LinearMemory.load_u8(m: LinearMemory, addr: u64) -> u8 fails { Trap } {
+    m.check_range(addr, 1)?
     m.data[addr]
 }
 
-pub fn LinearMemory.store_u8(mut m: LinearMemory, addr: u64, val: u8) -> () fails { Trap } {
-    if addr >= m.data.len() {
-        fail Trap { kind: "out_of_bounds_memory", message: "out of bounds memory access" }
-    }
-    m.data[addr] = val
+pub fn LinearMemory.load_u16(m: LinearMemory, addr: u64) -> u16 fails { Trap } {
+    m.check_range(addr, 2)?
+    let b0 = m.data[addr].to_u16()
+    let b1 = m.data[addr + 1].to_u16()
+    b0 | (b1 << 8)
 }
 
-pub fn LinearMemory.load_i32(m: LinearMemory, addr: u64) -> i32 fails { Trap } {
-    if addr + 4 > m.data.len() {
-        fail Trap { kind: "out_of_bounds_memory", message: "out of bounds memory access" }
-    }
+pub fn LinearMemory.load_u32(m: LinearMemory, addr: u64) -> u32 fails { Trap } {
+    m.check_range(addr, 4)?
     let b0 = m.data[addr].to_u32()
     let b1 = m.data[addr + 1].to_u32()
     let b2 = m.data[addr + 2].to_u32()
     let b3 = m.data[addr + 3].to_u32()
-    let bits = b0 | (b1 << 8) | (b2 << 16) | (b3 << 24)
-    u32_bits_to_i32(bits)
+    b0 | (b1 << 8) | (b2 << 16) | (b3 << 24)
 }
 
-pub fn LinearMemory.store_i32(mut m: LinearMemory, addr: u64, val: i32) -> () fails { Trap } {
-    if addr + 4 > m.data.len() {
-        fail Trap { kind: "out_of_bounds_memory", message: "out of bounds memory access" }
-    }
-    let bits = i32_to_u32_bits(val)
+pub fn LinearMemory.load_u64(m: LinearMemory, addr: u64) -> u64 fails { Trap } {
+    m.check_range(addr, 8)?
+    let b0 = m.data[addr].to_u64()
+    let b1 = m.data[addr + 1].to_u64()
+    let b2 = m.data[addr + 2].to_u64()
+    let b3 = m.data[addr + 3].to_u64()
+    let b4 = m.data[addr + 4].to_u64()
+    let b5 = m.data[addr + 5].to_u64()
+    let b6 = m.data[addr + 6].to_u64()
+    let b7 = m.data[addr + 7].to_u64()
+    b0 | (b1 << 8) | (b2 << 16) | (b3 << 24) | (b4 << 32) | (b5 << 40) | (b6 << 48) | (b7 << 56)
+}
+
+pub fn LinearMemory.load_i32(m: LinearMemory, addr: u64) -> i32 fails { Trap } {
+    u32_bits_to_i32(m.load_u32(addr)?)
+}
+
+pub fn LinearMemory.load_i64(m: LinearMemory, addr: u64) -> i64 fails { Trap } {
+    u64_bits_to_i64(m.load_u64(addr)?)
+}
+
+pub fn LinearMemory.load_f32_bits(m: LinearMemory, addr: u64) -> u32 fails { Trap } {
+    m.load_u32(addr)?
+}
+
+pub fn LinearMemory.load_f64_bits(m: LinearMemory, addr: u64) -> u64 fails { Trap } {
+    m.load_u64(addr)?
+}
+
+pub fn LinearMemory.load_i32_8s(m: LinearMemory, addr: u64) -> i32 fails { Trap } {
+    let b = m.load_u8(addr)?
+    if b >= 128 { b.to_i32() - 256 } else { b.to_i32() }
+}
+
+pub fn LinearMemory.load_i32_8u(m: LinearMemory, addr: u64) -> i32 fails { Trap } {
+    m.load_u8(addr)?.to_i32()
+}
+
+pub fn LinearMemory.load_i32_16s(m: LinearMemory, addr: u64) -> i32 fails { Trap } {
+    let h = m.load_u16(addr)?
+    if h >= 32768 { h.to_i32() - 65536 } else { h.to_i32() }
+}
+
+pub fn LinearMemory.load_i32_16u(m: LinearMemory, addr: u64) -> i32 fails { Trap } {
+    m.load_u16(addr)?.to_i32()
+}
+
+pub fn LinearMemory.load_i64_8s(m: LinearMemory, addr: u64) -> i64 fails { Trap } {
+    let b = m.load_u8(addr)?
+    if b >= 128 { b.to_i64() - 256 } else { b.to_i64() }
+}
+
+pub fn LinearMemory.load_i64_8u(m: LinearMemory, addr: u64) -> i64 fails { Trap } {
+    m.load_u8(addr)?.to_i64()
+}
+
+pub fn LinearMemory.load_i64_16s(m: LinearMemory, addr: u64) -> i64 fails { Trap } {
+    let h = m.load_u16(addr)?
+    if h >= 32768 { h.to_i64() - 65536 } else { h.to_i64() }
+}
+
+pub fn LinearMemory.load_i64_16u(m: LinearMemory, addr: u64) -> i64 fails { Trap } {
+    m.load_u16(addr)?.to_i64()
+}
+
+pub fn LinearMemory.load_i64_32s(m: LinearMemory, addr: u64) -> i64 fails { Trap } {
+    m.load_i32(addr)?.to_i64()
+}
+
+pub fn LinearMemory.load_i64_32u(m: LinearMemory, addr: u64) -> i64 fails { Trap } {
+    u64_bits_to_i64(m.load_u32(addr)?.to_u64())
+}
+
+pub fn LinearMemory.load_v128(m: LinearMemory, addr: u64) -> V128Bits fails { Trap } {
+    m.check_range(addr, 16)?
+    let lo = m.load_u64(addr)?
+    let hi = m.load_u64(addr + 8)?
+    V128Bits { lo, hi }
+}
+
+// --- Stores ---
+
+pub fn LinearMemory.store_u8(mut m: LinearMemory, addr: u64, val: u8) -> () fails { Trap } {
+    m.check_range(addr, 1)?
+    m.data[addr] = val
+}
+
+pub fn LinearMemory.store_u16(mut m: LinearMemory, addr: u64, val: u16) -> () fails { Trap } {
+    m.check_range(addr, 2)?
+    m.data[addr] = (val & 0xFF).to_u8()
+    m.data[addr + 1] = ((val >> 8) & 0xFF).to_u8()
+}
+
+pub fn LinearMemory.store_u32(mut m: LinearMemory, addr: u64, bits: u32) -> () fails { Trap } {
+    m.check_range(addr, 4)?
     m.data[addr] = (bits & 0xFF).to_u8()
     m.data[addr + 1] = ((bits >> 8) & 0xFF).to_u8()
     m.data[addr + 2] = ((bits >> 16) & 0xFF).to_u8()
     m.data[addr + 3] = ((bits >> 24) & 0xFF).to_u8()
+}
+
+pub fn LinearMemory.store_u64(mut m: LinearMemory, addr: u64, bits: u64) -> () fails { Trap } {
+    m.check_range(addr, 8)?
+    m.data[addr] = (bits & 0xFF).to_u8()
+    m.data[addr + 1] = ((bits >> 8) & 0xFF).to_u8()
+    m.data[addr + 2] = ((bits >> 16) & 0xFF).to_u8()
+    m.data[addr + 3] = ((bits >> 24) & 0xFF).to_u8()
+    m.data[addr + 4] = ((bits >> 32) & 0xFF).to_u8()
+    m.data[addr + 5] = ((bits >> 40) & 0xFF).to_u8()
+    m.data[addr + 6] = ((bits >> 48) & 0xFF).to_u8()
+    m.data[addr + 7] = ((bits >> 56) & 0xFF).to_u8()
+}
+
+pub fn LinearMemory.store_i32(mut m: LinearMemory, addr: u64, val: i32) -> () fails { Trap } {
+    m.store_u32(addr, i32_to_u32_bits(val))?
+}
+
+pub fn LinearMemory.store_i64(mut m: LinearMemory, addr: u64, val: i64) -> () fails { Trap } {
+    m.store_u64(addr, i64_to_u64_bits(val))?
+}
+
+pub fn LinearMemory.store_f32_bits(mut m: LinearMemory, addr: u64, bits: u32) -> () fails { Trap } {
+    m.store_u32(addr, bits)?
+}
+
+pub fn LinearMemory.store_f64_bits(mut m: LinearMemory, addr: u64, bits: u64) -> () fails { Trap } {
+    m.store_u64(addr, bits)?
+}
+
+pub fn LinearMemory.store_v128(mut m: LinearMemory, addr: u64, v: V128Bits) -> () fails { Trap } {
+    m.check_range(addr, 16)?
+    m.store_u64(addr, v.lo)?
+    m.store_u64(addr + 8, v.hi)?
 }
