@@ -1,0 +1,818 @@
+namespace bloodywasm
+
+// ============================================================================
+// Constants & IEEE-754 helpers (pure Blood, caps: [])
+// ============================================================================
+
+priv const F32_SIGN_MASK: u32 = 0x8000_0000
+priv const F32_EXP_MASK: u32 = 0x7F80_0000
+priv const F32_MAG_MASK: u32 = 0x7FFF_FFFF
+priv const F32_CANON_NAN: u32 = 0x7FC0_0000
+
+priv const F64_SIGN_MASK: u64 = 0x8000_0000_0000_0000
+priv const F64_EXP_MASK: u64 = 0x7FF0_0000_0000_0000
+priv const F64_MAG_MASK: u64 = 0x7FFF_FFFF_FFFF_FFFF
+priv const F64_CANON_NAN: u64 = 0x7FF8_0000_0000_0000
+
+// Exact IEEE-754 boundary constants for Wasm float-to-int truncations:
+priv const F32_NEG_ONE: u32 = 0xBF80_0000             // -1.0
+priv const F32_NEG_2P31: u32 = 0xCF00_0000            // -2^31 (-2147483648.0)
+priv const F32_POS_2P31: u32 = 0x4F00_0000            // +2^31 (+2147483648.0)
+priv const F32_POS_2P32: u32 = 0x4F80_0000            // +2^32 (+4294967296.0)
+priv const F32_NEG_2P63: u32 = 0xDF00_0000            // -2^63
+priv const F32_POS_2P63: u32 = 0x5F00_0000            // +2^63
+priv const F32_POS_2P64: u32 = 0x5F80_0000            // +2^64
+
+priv const F64_NEG_ONE: u64 = 0xBFF0_0000_0000_0000   // -1.0
+priv const F64_NEG_2P31: u64 = 0xC1E0_0000_0000_0000  // -2^31 (-2147483648.0)
+priv const F64_NEG_2P31_M1: u64 = 0xC1E0_0000_0020_0000 // -(2^31 + 1) (-2147483649.0)
+priv const F64_POS_2P31: u64 = 0x41E0_0000_0000_0000  // +2^31 (+2147483648.0)
+priv const F64_POS_2P32: u64 = 0x41F0_0000_0000_0000  // +2^32 (+4294967296.0)
+priv const F64_NEG_2P63: u64 = 0xC3E0_0000_0000_0000  // -2^63
+priv const F64_POS_2P63: u64 = 0x43E0_0000_0000_0000  // +2^63
+priv const F64_POS_2P64: u64 = 0x43F0_0000_0000_0000  // +2^64
+
+priv fn is_f32_nan(bits: u32) -> bool {
+    (bits & F32_MAG_MASK) > F32_EXP_MASK
+}
+
+priv fn canonicalize_f32(bits: u32) -> u32 {
+    if is_f32_nan(bits) { F32_CANON_NAN } else { bits }
+}
+
+priv fn is_f64_nan(bits: u64) -> bool {
+    (bits & F64_MAG_MASK) > F64_EXP_MASK
+}
+
+priv fn canonicalize_f64(bits: u64) -> u64 {
+    if is_f64_nan(bits) { F64_CANON_NAN } else { bits }
+}
+
+priv fn trap_div_zero() -> Trap {
+    Trap { kind: "integer_divide_by_zero", message: "integer divide by zero" }
+}
+
+priv fn trap_invalid_conv() -> Trap {
+    Trap { kind: "invalid_conversion_to_integer", message: "invalid conversion to integer" }
+}
+
+priv fn trap_int_overflow() -> Trap {
+    Trap { kind: "integer_overflow", message: "integer overflow" }
+}
+
+// ============================================================================
+// i32 bit & sign-extension operations
+// ============================================================================
+
+pub fn i32_clz(x: i32) -> i32 {
+    std.u32.leading_zeros(i32_to_u32_bits(x)).to_i32()
+}
+
+pub fn i32_ctz(x: i32) -> i32 {
+    std.u32.trailing_zeros(i32_to_u32_bits(x)).to_i32()
+}
+
+pub fn i32_popcnt(x: i32) -> i32 {
+    std.u32.popcount(i32_to_u32_bits(x)).to_i32()
+}
+
+@overflow(wrap)
+pub fn i32_rotl(x: i32, k: i32) -> i32 {
+    let s = i32_to_u32_bits(k) & 31
+    if s == 0 {
+        return x
+    }
+    let u = i32_to_u32_bits(x)
+    u32_bits_to_i32((u << s) | (u >> (32 - s)))
+}
+
+@overflow(wrap)
+pub fn i32_rotr(x: i32, k: i32) -> i32 {
+    let s = i32_to_u32_bits(k) & 31
+    if s == 0 {
+        return x
+    }
+    let u = i32_to_u32_bits(x)
+    u32_bits_to_i32((u >> s) | (u << (32 - s)))
+}
+
+pub fn i32_extend8_s(x: i32) -> i32 {
+    let low = i32_to_u32_bits(x) & 0xFF
+    if (low & 0x80) != 0 {
+        u32_bits_to_i32(low | 0xFFFF_FF00)
+    } else {
+        u32_bits_to_i32(low)
+    }
+}
+
+pub fn i32_extend16_s(x: i32) -> i32 {
+    let low = i32_to_u32_bits(x) & 0xFFFF
+    if (low & 0x8000) != 0 {
+        u32_bits_to_i32(low | 0xFFFF_0000)
+    } else {
+        u32_bits_to_i32(low)
+    }
+}
+
+// ============================================================================
+// i64 bit, arithmetic & sign-extension operations
+// ============================================================================
+
+pub fn i64_clz(x: i64) -> i64 {
+    std.u64.leading_zeros(i64_to_u64_bits(x)).to_i64()
+}
+
+pub fn i64_ctz(x: i64) -> i64 {
+    std.u64.trailing_zeros(i64_to_u64_bits(x)).to_i64()
+}
+
+pub fn i64_popcnt(x: i64) -> i64 {
+    std.u64.popcount(i64_to_u64_bits(x)).to_i64()
+}
+
+@overflow(wrap)
+pub fn i64_rotl(x: i64, k: i64) -> i64 {
+    let s = i64_to_u64_bits(k) & 63
+    if s == 0 {
+        return x
+    }
+    let u = i64_to_u64_bits(x)
+    u64_bits_to_i64((u << s) | (u >> (64 - s)))
+}
+
+@overflow(wrap)
+pub fn i64_rotr(x: i64, k: i64) -> i64 {
+    let s = i64_to_u64_bits(k) & 63
+    if s == 0 {
+        return x
+    }
+    let u = i64_to_u64_bits(x)
+    u64_bits_to_i64((u >> s) | (u << (64 - s)))
+}
+
+pub fn i64_div_u(a: i64, b: i64) -> i64 fails { Trap } {
+    let ub = i64_to_u64_bits(b)
+    if ub == 0 {
+        fail trap_div_zero()
+    }
+    u64_bits_to_i64(i64_to_u64_bits(a) / ub)
+}
+
+pub fn i64_rem_u(a: i64, b: i64) -> i64 fails { Trap } {
+    let ub = i64_to_u64_bits(b)
+    if ub == 0 {
+        fail trap_div_zero()
+    }
+    u64_bits_to_i64(i64_to_u64_bits(a) % ub)
+}
+
+@overflow(wrap)
+pub fn i64_shl(a: i64, b: i64) -> i64 {
+    let shift = i64_to_u64_bits(b) & 63
+    u64_bits_to_i64(i64_to_u64_bits(a) << shift)
+}
+
+@overflow(wrap)
+pub fn i64_shr_s(a: i64, b: i64) -> i64 {
+    let shift = (i64_to_u64_bits(b) & 63).to_i64()
+    a >> shift
+}
+
+@overflow(wrap)
+pub fn i64_shr_u(a: i64, b: i64) -> i64 {
+    let shift = i64_to_u64_bits(b) & 63
+    u64_bits_to_i64(i64_to_u64_bits(a) >> shift)
+}
+
+pub fn i64_extend8_s(x: i64) -> i64 {
+    let low = i64_to_u64_bits(x) & 0xFF
+    if (low & 0x80) != 0 {
+        u64_bits_to_i64(low | 0xFFFF_FFFF_FFFF_FF00)
+    } else {
+        u64_bits_to_i64(low)
+    }
+}
+
+pub fn i64_extend16_s(x: i64) -> i64 {
+    let low = i64_to_u64_bits(x) & 0xFFFF
+    if (low & 0x8000) != 0 {
+        u64_bits_to_i64(low | 0xFFFF_FFFF_FFFF_0000)
+    } else {
+        u64_bits_to_i64(low)
+    }
+}
+
+pub fn i64_extend32_s(x: i64) -> i64 {
+    let low = i64_to_u64_bits(x) & 0xFFFF_FFFF
+    if (low & 0x8000_0000) != 0 {
+        u64_bits_to_i64(low | 0xFFFF_FFFF_0000_0000)
+    } else {
+        u64_bits_to_i64(low)
+    }
+}
+
+// ============================================================================
+// f32 comparisons (pure IEEE-754 bit-level; NaN-safe, -0.0 == +0.0)
+// ============================================================================
+
+priv fn f32_lt_non_nan(a: u32, b: u32) -> bool {
+    let a_neg = (a & F32_SIGN_MASK) != 0
+    let b_neg = (b & F32_SIGN_MASK) != 0
+    if a_neg {
+        if b_neg {
+            a > b
+        } else {
+            ((a | b) & F32_MAG_MASK) != 0
+        }
+    } else if b_neg {
+        false
+    } else {
+        a < b
+    }
+}
+
+priv fn f32_eq_non_nan(a: u32, b: u32) -> bool {
+    a == b || ((a | b) & F32_MAG_MASK) == 0
+}
+
+pub fn f32_eq(a: u32, b: u32) -> i32 {
+    if is_f32_nan(a) || is_f32_nan(b) {
+        return 0
+    }
+    if f32_eq_non_nan(a, b) { 1 } else { 0 }
+}
+
+pub fn f32_ne(a: u32, b: u32) -> i32 {
+    if is_f32_nan(a) || is_f32_nan(b) {
+        return 1
+    }
+    if f32_eq_non_nan(a, b) { 0 } else { 1 }
+}
+
+pub fn f32_lt(a: u32, b: u32) -> i32 {
+    if is_f32_nan(a) || is_f32_nan(b) {
+        return 0
+    }
+    if f32_lt_non_nan(a, b) { 1 } else { 0 }
+}
+
+pub fn f32_gt(a: u32, b: u32) -> i32 {
+    if is_f32_nan(a) || is_f32_nan(b) {
+        return 0
+    }
+    if f32_lt_non_nan(b, a) { 1 } else { 0 }
+}
+
+pub fn f32_le(a: u32, b: u32) -> i32 {
+    if is_f32_nan(a) || is_f32_nan(b) {
+        return 0
+    }
+    if f32_lt_non_nan(a, b) || f32_eq_non_nan(a, b) { 1 } else { 0 }
+}
+
+pub fn f32_ge(a: u32, b: u32) -> i32 {
+    if is_f32_nan(a) || is_f32_nan(b) {
+        return 0
+    }
+    if f32_lt_non_nan(b, a) || f32_eq_non_nan(a, b) { 1 } else { 0 }
+}
+
+// ============================================================================
+// f32 bitwise unary ops (preserve NaN payload bits!)
+// ============================================================================
+
+pub fn f32_abs(a: u32) -> u32 {
+    a & F32_MAG_MASK
+}
+
+pub fn f32_neg(a: u32) -> u32 {
+    a ^ F32_SIGN_MASK
+}
+
+pub fn f32_copysign(a: u32, b: u32) -> u32 {
+    (a & F32_MAG_MASK) | (b & F32_SIGN_MASK)
+}
+
+// ============================================================================
+// f32 rounding & arithmetic ops
+// ============================================================================
+
+pub fn f32_ceil(a: u32) -> u32 {
+    if is_f32_nan(a) {
+        return F32_CANON_NAN
+    }
+    canonicalize_f32(std.f32.ceil(std.f32.from_bits(a)).to_bits())
+}
+
+pub fn f32_floor(a: u32) -> u32 {
+    if is_f32_nan(a) {
+        return F32_CANON_NAN
+    }
+    canonicalize_f32(std.f32.floor(std.f32.from_bits(a)).to_bits())
+}
+
+pub fn f32_trunc(a: u32) -> u32 {
+    if is_f32_nan(a) {
+        return F32_CANON_NAN
+    }
+    canonicalize_f32(std.f32.trunc(std.f32.from_bits(a)).to_bits())
+}
+
+pub fn f32_nearest(a: u32) -> u32 {
+    if is_f32_nan(a) {
+        return F32_CANON_NAN
+    }
+    canonicalize_f32(std.f32.round_ties_even(std.f32.from_bits(a)).to_bits())
+}
+
+pub fn f32_sqrt(a: u32) -> u32 {
+    if is_f32_nan(a) {
+        return F32_CANON_NAN
+    }
+    canonicalize_f32(std.f32.sqrt(std.f32.from_bits(a)).to_bits())
+}
+
+pub fn f32_add(a: u32, b: u32) -> u32 {
+    if is_f32_nan(a) || is_f32_nan(b) {
+        return F32_CANON_NAN
+    }
+    canonicalize_f32((std.f32.from_bits(a) + std.f32.from_bits(b)).to_bits())
+}
+
+pub fn f32_sub(a: u32, b: u32) -> u32 {
+    if is_f32_nan(a) || is_f32_nan(b) {
+        return F32_CANON_NAN
+    }
+    canonicalize_f32((std.f32.from_bits(a) - std.f32.from_bits(b)).to_bits())
+}
+
+pub fn f32_mul(a: u32, b: u32) -> u32 {
+    if is_f32_nan(a) || is_f32_nan(b) {
+        return F32_CANON_NAN
+    }
+    canonicalize_f32((std.f32.from_bits(a) * std.f32.from_bits(b)).to_bits())
+}
+
+pub fn f32_div(a: u32, b: u32) -> u32 {
+    if is_f32_nan(a) || is_f32_nan(b) {
+        return F32_CANON_NAN
+    }
+    canonicalize_f32((std.f32.from_bits(a) / std.f32.from_bits(b)).to_bits())
+}
+
+pub fn f32_min(a: u32, b: u32) -> u32 {
+    if is_f32_nan(a) || is_f32_nan(b) {
+        return F32_CANON_NAN
+    }
+    if f32_lt_non_nan(a, b) {
+        a
+    } else if f32_lt_non_nan(b, a) {
+        b
+    } else {
+        // Equal values (including +0.0 and -0.0): -0.0 wins via sign-bit OR
+        a | b
+    }
+}
+
+pub fn f32_max(a: u32, b: u32) -> u32 {
+    if is_f32_nan(a) || is_f32_nan(b) {
+        return F32_CANON_NAN
+    }
+    if f32_lt_non_nan(b, a) {
+        a
+    } else if f32_lt_non_nan(a, b) {
+        b
+    } else {
+        // Equal values (including +0.0 and -0.0): +0.0 wins via sign-bit AND
+        a & b
+    }
+}
+
+// ============================================================================
+// f64 comparisons (pure IEEE-754 bit-level; NaN-safe, -0.0 == +0.0)
+// ============================================================================
+
+priv fn f64_lt_non_nan(a: u64, b: u64) -> bool {
+    let a_neg = (a & F64_SIGN_MASK) != 0
+    let b_neg = (b & F64_SIGN_MASK) != 0
+    if a_neg {
+        if b_neg {
+            a > b
+        } else {
+            ((a | b) & F64_MAG_MASK) != 0
+        }
+    } else if b_neg {
+        false
+    } else {
+        a < b
+    }
+}
+
+priv fn f64_eq_non_nan(a: u64, b: u64) -> bool {
+    a == b || ((a | b) & F64_MAG_MASK) == 0
+}
+
+pub fn f64_eq(a: u64, b: u64) -> i32 {
+    if is_f64_nan(a) || is_f64_nan(b) {
+        return 0
+    }
+    if f64_eq_non_nan(a, b) { 1 } else { 0 }
+}
+
+pub fn f64_ne(a: u64, b: u64) -> i32 {
+    if is_f64_nan(a) || is_f64_nan(b) {
+        return 1
+    }
+    if f64_eq_non_nan(a, b) { 0 } else { 1 }
+}
+
+pub fn f64_lt(a: u64, b: u64) -> i32 {
+    if is_f64_nan(a) || is_f64_nan(b) {
+        return 0
+    }
+    if f64_lt_non_nan(a, b) { 1 } else { 0 }
+}
+
+pub fn f64_gt(a: u64, b: u64) -> i32 {
+    if is_f64_nan(a) || is_f64_nan(b) {
+        return 0
+    }
+    if f64_lt_non_nan(b, a) { 1 } else { 0 }
+}
+
+pub fn f64_le(a: u64, b: u64) -> i32 {
+    if is_f64_nan(a) || is_f64_nan(b) {
+        return 0
+    }
+    if f64_lt_non_nan(a, b) || f64_eq_non_nan(a, b) { 1 } else { 0 }
+}
+
+pub fn f64_ge(a: u64, b: u64) -> i32 {
+    if is_f64_nan(a) || is_f64_nan(b) {
+        return 0
+    }
+    if f64_lt_non_nan(b, a) || f64_eq_non_nan(a, b) { 1 } else { 0 }
+}
+
+// ============================================================================
+// f64 bitwise unary ops (preserve NaN payload bits!)
+// ============================================================================
+
+pub fn f64_abs(a: u64) -> u64 {
+    a & F64_MAG_MASK
+}
+
+pub fn f64_neg(a: u64) -> u64 {
+    a ^ F64_SIGN_MASK
+}
+
+pub fn f64_copysign(a: u64, b: u64) -> u64 {
+    (a & F64_MAG_MASK) | (b & F64_SIGN_MASK)
+}
+
+// ============================================================================
+// f64 rounding & arithmetic ops
+// ============================================================================
+
+pub fn f64_ceil(a: u64) -> u64 {
+    if is_f64_nan(a) {
+        return F64_CANON_NAN
+    }
+    canonicalize_f64(std.f64.ceil(std.f64.from_bits(a)).to_bits())
+}
+
+pub fn f64_floor(a: u64) -> u64 {
+    if is_f64_nan(a) {
+        return F64_CANON_NAN
+    }
+    canonicalize_f64(std.f64.floor(std.f64.from_bits(a)).to_bits())
+}
+
+pub fn f64_trunc(a: u64) -> u64 {
+    if is_f64_nan(a) {
+        return F64_CANON_NAN
+    }
+    canonicalize_f64(std.f64.trunc(std.f64.from_bits(a)).to_bits())
+}
+
+pub fn f64_nearest(a: u64) -> u64 {
+    if is_f64_nan(a) {
+        return F64_CANON_NAN
+    }
+    canonicalize_f64(std.f64.round_ties_even(std.f64.from_bits(a)).to_bits())
+}
+
+pub fn f64_sqrt(a: u64) -> u64 {
+    if is_f64_nan(a) {
+        return F64_CANON_NAN
+    }
+    canonicalize_f64(std.f64.sqrt(std.f64.from_bits(a)).to_bits())
+}
+
+pub fn f64_add(a: u64, b: u64) -> u64 {
+    if is_f64_nan(a) || is_f64_nan(b) {
+        return F64_CANON_NAN
+    }
+    canonicalize_f64((std.f64.from_bits(a) + std.f64.from_bits(b)).to_bits())
+}
+
+pub fn f64_sub(a: u64, b: u64) -> u64 {
+    if is_f64_nan(a) || is_f64_nan(b) {
+        return F64_CANON_NAN
+    }
+    canonicalize_f64((std.f64.from_bits(a) - std.f64.from_bits(b)).to_bits())
+}
+
+pub fn f64_mul(a: u64, b: u64) -> u64 {
+    if is_f64_nan(a) || is_f64_nan(b) {
+        return F64_CANON_NAN
+    }
+    canonicalize_f64((std.f64.from_bits(a) * std.f64.from_bits(b)).to_bits())
+}
+
+pub fn f64_div(a: u64, b: u64) -> u64 {
+    if is_f64_nan(a) || is_f64_nan(b) {
+        return F64_CANON_NAN
+    }
+    canonicalize_f64((std.f64.from_bits(a) / std.f64.from_bits(b)).to_bits())
+}
+
+pub fn f64_min(a: u64, b: u64) -> u64 {
+    if is_f64_nan(a) || is_f64_nan(b) {
+        return F64_CANON_NAN
+    }
+    if f64_lt_non_nan(a, b) {
+        a
+    } else if f64_lt_non_nan(b, a) {
+        b
+    } else {
+        a | b
+    }
+}
+
+pub fn f64_max(a: u64, b: u64) -> u64 {
+    if is_f64_nan(a) || is_f64_nan(b) {
+        return F64_CANON_NAN
+    }
+    if f64_lt_non_nan(b, a) {
+        a
+    } else if f64_lt_non_nan(a, b) {
+        b
+    } else {
+        a & b
+    }
+}
+
+// ============================================================================
+// Trapping float-to-int truncations
+// ============================================================================
+
+pub fn i32_trunc_f32_s(a: u32) -> i32 fails { Trap } {
+    if is_f32_nan(a) {
+        fail trap_invalid_conv()
+    }
+    if f32_lt_non_nan(a, F32_NEG_2P31) || !f32_lt_non_nan(a, F32_POS_2P31) {
+        fail trap_int_overflow()
+    }
+    if a == F32_NEG_2P31 {
+        return std.i32.MIN
+    }
+    std.f32.from_bits(a).to_i32()
+}
+
+pub fn i32_trunc_f32_u(a: u32) -> i32 fails { Trap } {
+    if is_f32_nan(a) {
+        fail trap_invalid_conv()
+    }
+    if !f32_lt_non_nan(F32_NEG_ONE, a) || !f32_lt_non_nan(a, F32_POS_2P32) {
+        fail trap_int_overflow()
+    }
+    if (a & F32_SIGN_MASK) != 0 {
+        return 0
+    }
+    u32_bits_to_i32(std.f32.from_bits(a).to_u32())
+}
+
+pub fn i32_trunc_f64_s(a: u64) -> i32 fails { Trap } {
+    if is_f64_nan(a) {
+        fail trap_invalid_conv()
+    }
+    if !f64_lt_non_nan(F64_NEG_2P31_M1, a) || !f64_lt_non_nan(a, F64_POS_2P31) {
+        fail trap_int_overflow()
+    }
+    if !f64_lt_non_nan(F64_NEG_2P31, a) {
+        return std.i32.MIN
+    }
+    std.f64.from_bits(a).to_i32()
+}
+
+pub fn i32_trunc_f64_u(a: u64) -> i32 fails { Trap } {
+    if is_f64_nan(a) {
+        fail trap_invalid_conv()
+    }
+    if !f64_lt_non_nan(F64_NEG_ONE, a) || !f64_lt_non_nan(a, F64_POS_2P32) {
+        fail trap_int_overflow()
+    }
+    if (a & F64_SIGN_MASK) != 0 {
+        return 0
+    }
+    u32_bits_to_i32(std.f64.from_bits(a).to_u32())
+}
+
+pub fn i64_trunc_f32_s(a: u32) -> i64 fails { Trap } {
+    if is_f32_nan(a) {
+        fail trap_invalid_conv()
+    }
+    if f32_lt_non_nan(a, F32_NEG_2P63) || !f32_lt_non_nan(a, F32_POS_2P63) {
+        fail trap_int_overflow()
+    }
+    if a == F32_NEG_2P63 {
+        return std.i64.MIN
+    }
+    std.f32.from_bits(a).to_i64()
+}
+
+pub fn i64_trunc_f32_u(a: u32) -> i64 fails { Trap } {
+    if is_f32_nan(a) {
+        fail trap_invalid_conv()
+    }
+    if !f32_lt_non_nan(F32_NEG_ONE, a) || !f32_lt_non_nan(a, F32_POS_2P64) {
+        fail trap_int_overflow()
+    }
+    if (a & F32_SIGN_MASK) != 0 {
+        return 0
+    }
+    u64_bits_to_i64(std.f32.from_bits(a).to_u64())
+}
+
+pub fn i64_trunc_f64_s(a: u64) -> i64 fails { Trap } {
+    if is_f64_nan(a) {
+        fail trap_invalid_conv()
+    }
+    if f64_lt_non_nan(a, F64_NEG_2P63) || !f64_lt_non_nan(a, F64_POS_2P63) {
+        fail trap_int_overflow()
+    }
+    if a == F64_NEG_2P63 {
+        return std.i64.MIN
+    }
+    std.f64.from_bits(a).to_i64()
+}
+
+pub fn i64_trunc_f64_u(a: u64) -> i64 fails { Trap } {
+    if is_f64_nan(a) {
+        fail trap_invalid_conv()
+    }
+    if !f64_lt_non_nan(F64_NEG_ONE, a) || !f64_lt_non_nan(a, F64_POS_2P64) {
+        fail trap_int_overflow()
+    }
+    if (a & F64_SIGN_MASK) != 0 {
+        return 0
+    }
+    u64_bits_to_i64(std.f64.from_bits(a).to_u64())
+}
+
+// ============================================================================
+// Saturating float-to-int truncations (0xFC 0..7)
+// ============================================================================
+
+pub fn i32_trunc_sat_f32_s(a: u32) -> i32 {
+    if is_f32_nan(a) {
+        return 0
+    }
+    if !f32_lt_non_nan(F32_NEG_2P31, a) {
+        return std.i32.MIN
+    }
+    if !f32_lt_non_nan(a, F32_POS_2P31) {
+        return std.i32.MAX
+    }
+    std.f32.from_bits(a).to_i32()
+}
+
+pub fn i32_trunc_sat_f32_u(a: u32) -> i32 {
+    if is_f32_nan(a) || (a & F32_SIGN_MASK) != 0 {
+        return 0
+    }
+    if !f32_lt_non_nan(a, F32_POS_2P32) {
+        return u32_bits_to_i32(std.u32.MAX)
+    }
+    u32_bits_to_i32(std.f32.from_bits(a).to_u32())
+}
+
+pub fn i32_trunc_sat_f64_s(a: u64) -> i32 {
+    if is_f64_nan(a) {
+        return 0
+    }
+    if !f64_lt_non_nan(F64_NEG_2P31, a) {
+        return std.i32.MIN
+    }
+    if !f64_lt_non_nan(a, F64_POS_2P31) {
+        return std.i32.MAX
+    }
+    std.f64.from_bits(a).to_i32()
+}
+
+pub fn i32_trunc_sat_f64_u(a: u64) -> i32 {
+    if is_f64_nan(a) || (a & F64_SIGN_MASK) != 0 {
+        return 0
+    }
+    if !f64_lt_non_nan(a, F64_POS_2P32) {
+        return u32_bits_to_i32(std.u32.MAX)
+    }
+    u32_bits_to_i32(std.f64.from_bits(a).to_u32())
+}
+
+pub fn i64_trunc_sat_f32_s(a: u32) -> i64 {
+    if is_f32_nan(a) {
+        return 0
+    }
+    if !f32_lt_non_nan(F32_NEG_2P63, a) {
+        return std.i64.MIN
+    }
+    if !f32_lt_non_nan(a, F32_POS_2P63) {
+        return std.i64.MAX
+    }
+    std.f32.from_bits(a).to_i64()
+}
+
+pub fn i64_trunc_sat_f32_u(a: u32) -> i64 {
+    if is_f32_nan(a) || (a & F32_SIGN_MASK) != 0 {
+        return 0
+    }
+    if !f32_lt_non_nan(a, F32_POS_2P64) {
+        return u64_bits_to_i64(std.u64.MAX)
+    }
+    u64_bits_to_i64(std.f32.from_bits(a).to_u64())
+}
+
+pub fn i64_trunc_sat_f64_s(a: u64) -> i64 {
+    if is_f64_nan(a) {
+        return 0
+    }
+    if !f64_lt_non_nan(F64_NEG_2P63, a) {
+        return std.i64.MIN
+    }
+    if !f64_lt_non_nan(a, F64_POS_2P63) {
+        return std.i64.MAX
+    }
+    std.f64.from_bits(a).to_i64()
+}
+
+pub fn i64_trunc_sat_f64_u(a: u64) -> i64 {
+    if is_f64_nan(a) || (a & F64_SIGN_MASK) != 0 {
+        return 0
+    }
+    if !f64_lt_non_nan(a, F64_POS_2P64) {
+        return u64_bits_to_i64(std.u64.MAX)
+    }
+    u64_bits_to_i64(std.f64.from_bits(a).to_u64())
+}
+
+// ============================================================================
+// Integer-to-float & float-to-float conversions
+// ============================================================================
+
+pub fn f32_convert_i32_s(a: i32) -> u32 {
+    a.to_f32().to_bits()
+}
+
+pub fn f32_convert_i32_u(a: i32) -> u32 {
+    i32_to_u32_bits(a).to_f32().to_bits()
+}
+
+pub fn f32_convert_i64_s(a: i64) -> u32 {
+    a.to_f32().to_bits()
+}
+
+pub fn f32_convert_i64_u(a: i64) -> u32 {
+    i64_to_u64_bits(a).to_f32().to_bits()
+}
+
+pub fn f64_convert_i32_s(a: i32) -> u64 {
+    a.to_f64().to_bits()
+}
+
+pub fn f64_convert_i32_u(a: i32) -> u64 {
+    i32_to_u32_bits(a).to_f64().to_bits()
+}
+
+pub fn f64_convert_i64_s(a: i64) -> u64 {
+    a.to_f64().to_bits()
+}
+
+pub fn f64_convert_i64_u(a: i64) -> u64 {
+    i64_to_u64_bits(a).to_f64().to_bits()
+}
+
+pub fn f32_demote_f64(a: u64) -> u32 {
+    if is_f64_nan(a) {
+        return F32_CANON_NAN
+    }
+    canonicalize_f32(std.f64.from_bits(a).to_f32().to_bits())
+}
+
+pub fn f64_promote_f32(a: u32) -> u64 {
+    if is_f32_nan(a) {
+        return F64_CANON_NAN
+    }
+    canonicalize_f64(std.f32.from_bits(a).to_f64().to_bits())
+}
