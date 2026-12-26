@@ -1,0 +1,570 @@
+namespace bloodywasm
+
+priv fn expect_ok_i32(r: Result<i32, Trap>, want: i32) -> bool {
+    match r {
+        .Ok(v) => v == want
+        .Err(_) => false
+    }
+}
+
+priv fn expect_ok_i64(r: Result<i64, Trap>, want: i64) -> bool {
+    match r {
+        .Ok(v) => v == want
+        .Err(_) => false
+    }
+}
+
+priv fn expect_trap_i32(r: Result<i32, Trap>, want_kind: str) -> bool {
+    match r {
+        .Ok(_) => false
+        .Err(t) => t.kind == want_kind
+    }
+}
+
+priv fn expect_trap_i64(r: Result<i64, Trap>, want_kind: str) -> bool {
+    match r {
+        .Ok(_) => false
+        .Err(t) => t.kind == want_kind
+    }
+}
+
+// ============================================================================
+// i32 bit & sign-extension tests
+// ============================================================================
+
+test "i32 clz ctz popcnt edge cases" {
+    assert i32_clz(0) == 32
+    assert i32_clz(1) == 31
+    assert i32_clz(-1) == 0
+    assert i32_clz(std.i32.MIN) == 0
+    assert i32_clz(std.i32.MAX) == 1
+    assert i32_clz(0x0001_0000) == 15
+
+    assert i32_ctz(0) == 32
+    assert i32_ctz(1) == 0
+    assert i32_ctz(-1) == 0
+    assert i32_ctz(std.i32.MIN) == 31
+    assert i32_ctz(0x0001_0000) == 16
+
+    assert i32_popcnt(0) == 0
+    assert i32_popcnt(-1) == 32
+    assert i32_popcnt(std.i32.MIN) == 1
+    assert i32_popcnt(std.i32.MAX) == 31
+    assert i32_popcnt(0x5555_5555) == 16
+}
+
+test "i32 rotl rotr edge cases" {
+    assert i32_rotl(1, 0) == 1
+    assert i32_rotl(1, 32) == 1
+    assert i32_rotl(1, 31) == std.i32.MIN
+    assert i32_rotl(std.i32.MIN, 1) == 1
+    assert i32_rotl(1, -1) == std.i32.MIN
+    assert i32_rotl(0x1234_5678, 8) == u32_bits_to_i32(0x3456_7812)
+    assert i32_rotl(0x1234_5678, std.i32.MIN) == 0x1234_5678
+
+    assert i32_rotr(1, 0) == 1
+    assert i32_rotr(1, 32) == 1
+    assert i32_rotr(1, 1) == std.i32.MIN
+    assert i32_rotr(std.i32.MIN, 31) == 1
+    assert i32_rotr(1, -1) == 2
+    assert i32_rotr(0x1234_5678, 8) == u32_bits_to_i32(0x7812_3456)
+}
+
+test "i32 extend8_s and extend16_s" {
+    assert i32_extend8_s(0) == 0
+    assert i32_extend8_s(0x7F) == 127
+    assert i32_extend8_s(0x80) == -128
+    assert i32_extend8_s(0xFF) == -1
+    assert i32_extend8_s(0x1234_5680) == -128
+    assert i32_extend8_s(u32_bits_to_i32(0xFFFF_FF7F)) == 127
+
+    assert i32_extend16_s(0) == 0
+    assert i32_extend16_s(0x7FFF) == 32767
+    assert i32_extend16_s(0x8000) == -32768
+    assert i32_extend16_s(0xFFFF) == -1
+    assert i32_extend16_s(u32_bits_to_i32(0xDEAD_8001)) == -32767
+    assert i32_extend16_s(u32_bits_to_i32(0xFFFF_7FFF)) == 32767
+}
+
+// ============================================================================
+// i64 bit, arithmetic & sign-extension tests
+// ============================================================================
+
+test "i64 clz ctz popcnt edge cases" {
+    assert i64_clz(0) == 64
+    assert i64_clz(1) == 63
+    assert i64_clz(-1) == 0
+    assert i64_clz(std.i64.MIN) == 0
+    assert i64_clz(std.i64.MAX) == 1
+    assert i64_clz(0x0000_0001_0000_0000) == 31
+
+    assert i64_ctz(0) == 64
+    assert i64_ctz(1) == 0
+    assert i64_ctz(-1) == 0
+    assert i64_ctz(std.i64.MIN) == 63
+    assert i64_ctz(0x0000_0001_0000_0000) == 32
+
+    assert i64_popcnt(0) == 0
+    assert i64_popcnt(-1) == 64
+    assert i64_popcnt(std.i64.MIN) == 1
+    assert i64_popcnt(std.i64.MAX) == 63
+    assert i64_popcnt(u64_bits_to_i64(0x5555_5555_5555_5555)) == 32
+}
+
+test "i64 rotl rotr shifts div_u rem_u extend" {
+    assert i64_rotl(1, 0) == 1
+    assert i64_rotl(1, 64) == 1
+    assert i64_rotl(1, 63) == std.i64.MIN
+    assert i64_rotl(std.i64.MIN, 1) == 1
+    assert i64_rotl(1, -1) == std.i64.MIN
+    assert i64_rotl(1, std.i64.MIN) == 1
+
+    assert i64_rotr(1, 0) == 1
+    assert i64_rotr(1, 64) == 1
+    assert i64_rotr(1, 1) == std.i64.MIN
+    assert i64_rotr(std.i64.MIN, 63) == 1
+    assert i64_rotr(1, -1) == 2
+
+    // i64 shifts (masked mod 64)
+    assert i64_shl(1, 63) == std.i64.MIN
+    assert i64_shl(1, 64) == 1
+    assert i64_shl(1, -1) == std.i64.MIN
+    assert i64_shr_s(std.i64.MIN, 63) == -1
+    assert i64_shr_s(std.i64.MIN, 64) == std.i64.MIN
+    assert i64_shr_s(-8, 1) == -4
+    assert i64_shr_u(std.i64.MIN, 63) == 1
+    assert i64_shr_u(-1, 1) == std.i64.MAX
+    assert i64_shr_u(-1, 64) == -1
+
+    // i64_div_u / i64_rem_u
+    assert expect_ok_i64(try i64_div_u(-1, 2), std.i64.MAX)
+    assert expect_ok_i64(try i64_rem_u(-1, 2), 1)
+    assert expect_ok_i64(try i64_div_u(std.i64.MIN, 2), 0x4000_0000_0000_0000)
+    assert expect_ok_i64(try i64_rem_u(std.i64.MIN, 3), 2)
+    assert expect_trap_i64(try i64_div_u(42, 0), "integer_divide_by_zero")
+    assert expect_trap_i64(try i64_rem_u(42, 0), "integer_divide_by_zero")
+
+    // i64_extend8_s / 16_s / 32_s
+    assert i64_extend8_s(0x7F) == 127
+    assert i64_extend8_s(0x80) == -128
+    assert i64_extend8_s(u64_bits_to_i64(0xFFFF_FFFF_FFFF_FF7F)) == 127
+    assert i64_extend16_s(0x7FFF) == 32767
+    assert i64_extend16_s(0x8000) == -32768
+    assert i64_extend32_s(0x7FFF_FFFF) == 2147483647
+    assert i64_extend32_s(0x8000_0000) == -2147483648
+    assert i64_extend32_s(u64_bits_to_i64(0xFFFF_FFFF_0000_0001)) == 1
+}
+
+// ============================================================================
+// f32 operations tests
+// ============================================================================
+
+test "f32 bitwise unary preserves NaN payloads and signs" {
+    let qnan_payload: u32 = 0x7FC1_2345
+    let neg_qnan_payload: u32 = 0xFFC1_2345
+    let snan_payload: u32 = 0x7F80_0001
+    let neg_snan_payload: u32 = 0xFF80_0001
+
+    assert f32_abs(neg_qnan_payload) == qnan_payload
+    assert f32_abs(neg_snan_payload) == snan_payload
+    assert f32_abs(0x8000_0000) == 0x0000_0000
+    assert f32_abs(0xFF80_0000) == 0x7F80_0000
+
+    assert f32_neg(qnan_payload) == neg_qnan_payload
+    assert f32_neg(snan_payload) == neg_snan_payload
+    assert f32_neg(0x0000_0000) == 0x8000_0000
+    assert f32_neg(0x8000_0000) == 0x0000_0000
+
+    assert f32_copysign(qnan_payload, 0x8000_0000) == neg_qnan_payload
+    assert f32_copysign(neg_snan_payload, 0x0000_0000) == snan_payload
+    assert f32_copysign(0x3F80_0000, 0x8000_0000) == 0xBF80_0000
+    assert f32_copysign(0xBF80_0000, 0x0000_0000) == 0x3F80_0000
+}
+
+test "f32 comparisons NaN signed zero subnormals infinities" {
+    let pos0: u32 = 0x0000_0000
+    let neg0: u32 = 0x8000_0000
+    let pos_sub: u32 = 0x0000_0001
+    let neg_sub: u32 = 0x8000_0001
+    let pos_inf: u32 = 0x7F80_0000
+    let neg_inf: u32 = 0xFF80_0000
+    let qnan: u32 = 0x7FC0_0000
+    let snan: u32 = 0x7F80_0001
+
+    // -0.0 == +0.0
+    assert f32_eq(pos0, neg0) == 1
+    assert f32_ne(pos0, neg0) == 0
+    assert f32_lt(neg0, pos0) == 0
+    assert f32_gt(pos0, neg0) == 0
+    assert f32_le(neg0, pos0) == 1
+    assert f32_ge(neg0, pos0) == 1
+
+    // subnormals and infinities
+    assert f32_lt(neg_sub, neg0) == 1
+    assert f32_lt(neg_sub, pos0) == 1
+    assert f32_lt(neg0, pos_sub) == 1
+    assert f32_lt(neg_inf, neg_sub) == 1
+    assert f32_gt(pos_inf, pos_sub) == 1
+    assert f32_eq(pos_inf, pos_inf) == 1
+    assert f32_eq(neg_inf, pos_inf) == 0
+
+    // NaN comparisons (all false except ne == 1)
+    assert f32_eq(qnan, qnan) == 0
+    assert f32_ne(qnan, qnan) == 1
+    assert f32_ne(snan, pos0) == 1
+    assert f32_lt(qnan, pos0) == 0
+    assert f32_gt(qnan, pos0) == 0
+    assert f32_le(qnan, pos0) == 0
+    assert f32_ge(qnan, pos0) == 0
+    assert f32_lt(pos0, snan) == 0
+}
+
+test "f32 rounding ceil floor trunc nearest sqrt" {
+    let pos0: u32 = 0x0000_0000
+    let neg0: u32 = 0x8000_0000
+    let half: u32 = 0x3F00_0000       // +0.5
+    let neg_half: u32 = 0xBF00_0000   // -0.5
+    let one: u32 = 0x3F80_0000        // +1.0
+    let neg_one: u32 = 0xBF80_0000    // -1.0
+    let one_half: u32 = 0x3FC0_0000   // +1.5
+    let neg_one_half: u32 = 0xBFC0_0000 // -1.5
+    let two: u32 = 0x4000_0000        // +2.0
+    let neg_two: u32 = 0xC000_0000    // -2.0
+    let two_half: u32 = 0x4020_0000   // +2.5
+    let neg_two_half: u32 = 0xC020_0000 // -2.5
+    let neg_sub: u32 = 0x8000_0001
+    let snan: u32 = 0x7F80_0001
+    let canon: u32 = 0x7FC0_0000
+
+    // ceil: -0.5 -> -0.0, -sub -> -0.0, +0.5 -> +1.0
+    assert f32_ceil(neg_half) == neg0
+    assert f32_ceil(neg_sub) == neg0
+    assert f32_ceil(neg0) == neg0
+    assert f32_ceil(pos0) == pos0
+    assert f32_ceil(half) == one
+    assert f32_ceil(snan) == canon
+
+    // floor: +0.5 -> +0.0, -0.5 -> -1.0, -0.0 -> -0.0
+    assert f32_floor(half) == pos0
+    assert f32_floor(neg_half) == neg_one
+    assert f32_floor(neg0) == neg0
+    assert f32_floor(pos0) == pos0
+    assert f32_floor(snan) == canon
+
+    // trunc: -0.5 -> -0.0, +0.5 -> +0.0, -1.5 -> -1.0
+    assert f32_trunc(neg_half) == neg0
+    assert f32_trunc(half) == pos0
+    assert f32_trunc(neg_one_half) == neg_one
+    assert f32_trunc(one_half) == one
+    assert f32_trunc(snan) == canon
+
+    // nearest (ties-to-even!)
+    assert f32_nearest(half) == pos0
+    assert f32_nearest(neg_half) == neg0
+    assert f32_nearest(neg_sub) == neg0
+    assert f32_nearest(0x0000_0001) == pos0
+    assert f32_nearest(one_half) == two
+    assert f32_nearest(neg_one_half) == neg_two
+    assert f32_nearest(two_half) == two
+    assert f32_nearest(neg_two_half) == neg_two
+    assert f32_nearest(0x3EFF_FFFF) == pos0 // 0.49999997 -> +0.0
+    assert f32_nearest(0x3F00_0001) == one  // 0.50000006 -> +1.0
+    assert f32_nearest(0x4AFF_FFFF) == 0x4B00_0000 // 8388607.5 -> 8388608.0 (even)
+    assert f32_nearest(0x4AFF_FFFD) == 0x4AFF_FFFC // 8388606.5 -> 8388606.0 (even)
+    assert f32_nearest(0x7F80_0000) == 0x7F80_0000 // +inf
+    assert f32_nearest(0xFF80_0000) == 0xFF80_0000 // -inf
+    assert f32_nearest(snan) == canon
+
+    // sqrt
+    assert f32_sqrt(pos0) == pos0
+    assert f32_sqrt(neg0) == neg0
+    assert f32_sqrt(0x4080_0000) == two // sqrt(4.0) == 2.0
+    assert f32_sqrt(neg_one) == canon
+    assert f32_sqrt(neg_sub) == canon
+    assert f32_sqrt(0xFF80_0000) == canon
+    assert f32_sqrt(0x7F80_0000) == 0x7F80_0000
+    assert f32_sqrt(snan) == canon
+}
+
+test "f32 binary ops arithmetic min max" {
+    let pos0: u32 = 0x0000_0000
+    let neg0: u32 = 0x8000_0000
+    let one: u32 = 0x3F80_0000
+    let two: u32 = 0x4000_0000
+    let three: u32 = 0x4040_0000
+    let pos_inf: u32 = 0x7F80_0000
+    let neg_inf: u32 = 0xFF80_0000
+    let canon: u32 = 0x7FC0_0000
+    let snan: u32 = 0x7F80_0005
+
+    assert f32_add(one, two) == three
+    assert f32_add(pos_inf, neg_inf) == canon
+    assert f32_add(neg0, neg0) == neg0
+    assert f32_add(neg0, pos0) == pos0
+    assert f32_add(snan, one) == canon
+
+    assert f32_sub(three, one) == two
+    assert f32_sub(pos_inf, pos_inf) == canon
+    assert f32_sub(neg0, pos0) == neg0
+
+    assert f32_mul(two, three) == 0x40C0_0000 // 6.0
+    assert f32_mul(pos0, pos_inf) == canon
+    assert f32_mul(one, neg0) == neg0
+
+    assert f32_div(0x40C0_0000, two) == three
+    assert f32_div(pos0, pos0) == canon
+    assert f32_div(one, pos0) == pos_inf
+    assert f32_div(one, neg0) == neg_inf
+
+    // min/max: signed zero and NaN propagation
+    assert f32_min(pos0, neg0) == neg0
+    assert f32_min(neg0, pos0) == neg0
+    assert f32_min(pos0, pos0) == pos0
+    assert f32_min(one, two) == one
+    assert f32_min(one, snan) == canon
+    assert f32_min(snan, one) == canon
+
+    assert f32_max(pos0, neg0) == pos0
+    assert f32_max(neg0, pos0) == pos0
+    assert f32_max(neg0, neg0) == neg0
+    assert f32_max(one, two) == two
+    assert f32_max(one, snan) == canon
+    assert f32_max(snan, one) == canon
+}
+
+// ============================================================================
+// f64 operations tests
+// ============================================================================
+
+test "f64 bitwise unary comparisons rounding binary" {
+    let pos0: u64 = 0x0000_0000_0000_0000
+    let neg0: u64 = 0x8000_0000_0000_0000
+    let half: u64 = 0x3FE0_0000_0000_0000
+    let neg_half: u64 = 0xBFE0_0000_0000_0000
+    let one: u64 = 0x3FF0_0000_0000_0000
+    let neg_one: u64 = 0xBFF0_0000_0000_0000
+    let one_half: u64 = 0x3FF8_0000_0000_0000
+    let two: u64 = 0x4000_0000_0000_0000
+    let two_half: u64 = 0x4004_0000_0000_0000
+    let pos_inf: u64 = 0x7FF0_0000_0000_0000
+    let neg_inf: u64 = 0xFFF0_0000_0000_0000
+    let canon: u64 = 0x7FF8_0000_0000_0000
+    let snan: u64 = 0x7FF0_0000_0000_0001
+    let neg_snan: u64 = 0xFFF0_0000_0000_0001
+
+    // bitwise preserve payload
+    assert f64_abs(neg_snan) == snan
+    assert f64_neg(snan) == neg_snan
+    assert f64_copysign(snan, neg0) == neg_snan
+    assert f64_copysign(neg_snan, pos0) == snan
+
+    // comparisons
+    assert f64_eq(pos0, neg0) == 1
+    assert f64_ne(pos0, neg0) == 0
+    assert f64_lt(neg0, pos0) == 0
+    assert f64_gt(pos0, neg0) == 0
+    assert f64_le(neg0, pos0) == 1
+    assert f64_ge(neg0, pos0) == 1
+    assert f64_eq(snan, snan) == 0
+    assert f64_ne(snan, snan) == 1
+    assert f64_lt(neg_inf, pos_inf) == 1
+    assert f64_gt(pos_inf, neg_inf) == 1
+
+    // rounding & sqrt
+    assert f64_ceil(neg_half) == neg0
+    assert f64_ceil(half) == one
+    assert f64_ceil(snan) == canon
+    assert f64_floor(half) == pos0
+    assert f64_floor(neg_half) == neg_one
+    assert f64_trunc(neg_half) == neg0
+    assert f64_trunc(one_half) == one
+    assert f64_nearest(half) == pos0
+    assert f64_nearest(neg_half) == neg0
+    assert f64_nearest(one_half) == two
+    assert f64_nearest(two_half) == two
+    assert f64_nearest(snan) == canon
+    assert f64_sqrt(neg0) == neg0
+    assert f64_sqrt(0x4010_0000_0000_0000) == two // sqrt(4.0) == 2.0
+    assert f64_sqrt(neg_one) == canon
+
+    // arithmetic & min/max
+    assert f64_add(one, one) == two
+    assert f64_add(pos_inf, neg_inf) == canon
+    assert f64_sub(two, one) == one
+    assert f64_mul(two, two) == 0x4010_0000_0000_0000
+    assert f64_mul(pos0, pos_inf) == canon
+    assert f64_div(pos0, pos0) == canon
+    assert f64_div(one, neg0) == neg_inf
+
+    assert f64_min(pos0, neg0) == neg0
+    assert f64_min(neg0, pos0) == neg0
+    assert f64_min(one, snan) == canon
+    assert f64_max(pos0, neg0) == pos0
+    assert f64_max(neg0, pos0) == pos0
+    assert f64_max(snan, one) == canon
+}
+
+// ============================================================================
+// Trapping & saturating truncations (exact Wasm 1.0 boundaries!)
+// ============================================================================
+
+test "i32_trunc_f32_s and i32_trunc_f32_u exact boundaries" {
+    // i32_trunc_f32_s: valid [-2^31, 2^31)
+    assert expect_ok_i32(try i32_trunc_f32_s(0xCF00_0000), std.i32.MIN)        // -2^31 exact
+    assert expect_ok_i32(try i32_trunc_f32_s(0x4EFF_FFFF), 2147483520)         // max f32 < 2^31
+    assert expect_ok_i32(try i32_trunc_f32_s(0xBF7F_FFFF), 0)                  // -0.99999994 -> 0
+    assert expect_trap_i32(try i32_trunc_f32_s(0xCF00_0001), "integer_overflow") // < -2^31
+    assert expect_trap_i32(try i32_trunc_f32_s(0x4F00_0000), "integer_overflow") // +2^31
+    assert expect_trap_i32(try i32_trunc_f32_s(0x7F80_0000), "integer_overflow") // +inf
+    assert expect_trap_i32(try i32_trunc_f32_s(0x7FC0_0000), "invalid_conversion_to_integer")
+
+    // i32_trunc_f32_u: valid (-1.0, 2^32)
+    assert expect_ok_i32(try i32_trunc_f32_u(0xBF7F_FFFF), 0)                  // -0.99999994 -> 0
+    assert expect_ok_i32(try i32_trunc_f32_u(0x8000_0000), 0)                  // -0.0 -> 0
+    assert expect_ok_i32(try i32_trunc_f32_u(0x4F7F_FFFF), u32_bits_to_i32(4294967040)) // max f32 < 2^32
+    assert expect_trap_i32(try i32_trunc_f32_u(0xBF80_0000), "integer_overflow") // -1.0 traps!
+    assert expect_trap_i32(try i32_trunc_f32_u(0x4F80_0000), "integer_overflow") // 2^32 traps!
+    assert expect_trap_i32(try i32_trunc_f32_u(0x7F80_0001), "invalid_conversion_to_integer")
+}
+
+test "i32_trunc_f64_s and i32_trunc_f64_u exact boundaries" {
+    // i32_trunc_f64_s: valid (-2147483649.0, 2147483648.0)
+    assert expect_ok_i32(try i32_trunc_f64_s(0xC1E0_0000_0000_0000), std.i32.MIN)      // -2147483648.0
+    assert expect_ok_i32(try i32_trunc_f64_s(0xC1E0_0000_001F_FFFF), std.i32.MIN)      // -2147483648.9999995 -> MIN!
+    assert expect_ok_i32(try i32_trunc_f64_s(0x41DF_FFFF_FFFF_FFFF), std.i32.MAX)      // 2147483647.9999998 -> MAX!
+    assert expect_trap_i32(try i32_trunc_f64_s(0xC1E0_0000_0020_0000), "integer_overflow") // -2147483649.0 traps!
+    assert expect_trap_i32(try i32_trunc_f64_s(0x41E0_0000_0000_0000), "integer_overflow") // +2147483648.0 traps!
+    assert expect_trap_i32(try i32_trunc_f64_s(0x7FF8_0000_0000_0000), "invalid_conversion_to_integer")
+
+    // i32_trunc_f64_u: valid (-1.0, 4294967296.0)
+    assert expect_ok_i32(try i32_trunc_f64_u(0xBFEF_FFFF_FFFF_FFFF), 0)                // -0.9999999999999999 -> 0!
+    assert expect_ok_i32(try i32_trunc_f64_u(0x41EF_FFFF_FFFF_FFFF), u32_bits_to_i32(0xFFFF_FFFF)) // 4294967295.9999995 -> u32.MAX!
+    assert expect_trap_i32(try i32_trunc_f64_u(0xBFF0_0000_0000_0000), "integer_overflow") // -1.0 traps!
+    assert expect_trap_i32(try i32_trunc_f64_u(0x41F0_0000_0000_0000), "integer_overflow") // 2^32 traps!
+    assert expect_trap_i32(try i32_trunc_f64_u(0x7FF0_0000_0000_0001), "invalid_conversion_to_integer")
+}
+
+test "i64_trunc_f32 and i64_trunc_f64 exact boundaries" {
+    // i64_trunc_f32_s: valid [-2^63, 2^63)
+    assert expect_ok_i64(try i64_trunc_f32_s(0xDF00_0000), std.i64.MIN)
+    assert expect_ok_i64(try i64_trunc_f32_s(0x5EFF_FFFF), 9223371487098961920) // 2^63 - 2^39
+    assert expect_trap_i64(try i64_trunc_f32_s(0xDF00_0001), "integer_overflow")
+    assert expect_trap_i64(try i64_trunc_f32_s(0x5F00_0000), "integer_overflow")
+    assert expect_trap_i64(try i64_trunc_f32_s(0x7FC0_0000), "invalid_conversion_to_integer")
+
+    // i64_trunc_f32_u: valid (-1.0, 2^64)
+    assert expect_ok_i64(try i64_trunc_f32_u(0xBF7F_FFFF), 0)
+    assert expect_ok_i64(try i64_trunc_f32_u(0x5F7F_FFFF), u64_bits_to_i64(18446742974197923840)) // 2^64 - 2^40
+    assert expect_trap_i64(try i64_trunc_f32_u(0xBF80_0000), "integer_overflow")
+    assert expect_trap_i64(try i64_trunc_f32_u(0x5F80_0000), "integer_overflow")
+    assert expect_trap_i64(try i64_trunc_f32_u(0x7FC0_0000), "invalid_conversion_to_integer")
+
+    // i64_trunc_f64_s: valid [-2^63, 2^63)
+    assert expect_ok_i64(try i64_trunc_f64_s(0xC3E0_0000_0000_0000), std.i64.MIN)
+    assert expect_ok_i64(try i64_trunc_f64_s(0x43DF_FFFF_FFFF_FFFF), 9223372036854774784) // 2^63 - 1024
+    assert expect_trap_i64(try i64_trunc_f64_s(0xC3E0_0000_0000_0001), "integer_overflow")
+    assert expect_trap_i64(try i64_trunc_f64_s(0x43E0_0000_0000_0000), "integer_overflow")
+    assert expect_trap_i64(try i64_trunc_f64_s(0x7FF8_0000_0000_0000), "invalid_conversion_to_integer")
+
+    // i64_trunc_f64_u: valid (-1.0, 2^64)
+    assert expect_ok_i64(try i64_trunc_f64_u(0xBFEF_FFFF_FFFF_FFFF), 0)
+    assert expect_ok_i64(try i64_trunc_f64_u(0x43EF_FFFF_FFFF_FFFF), u64_bits_to_i64(18446744073709549568)) // 2^64 - 2048
+    assert expect_trap_i64(try i64_trunc_f64_u(0xBFF0_0000_0000_0000), "integer_overflow")
+    assert expect_trap_i64(try i64_trunc_f64_u(0x43F0_0000_0000_0000), "integer_overflow")
+    assert expect_trap_i64(try i64_trunc_f64_u(0x7FF8_0000_0000_0000), "invalid_conversion_to_integer")
+}
+
+test "saturating truncations 0xFC 0..7" {
+    assert i32_trunc_sat_f32_s(0x7FC0_0000) == 0
+    assert i32_trunc_sat_f32_s(0xFF80_0000) == std.i32.MIN
+    assert i32_trunc_sat_f32_s(0x7F80_0000) == std.i32.MAX
+    assert i32_trunc_sat_f32_s(0x4F00_0000) == std.i32.MAX
+    assert i32_trunc_sat_f32_s(0xCF00_0000) == std.i32.MIN
+
+    assert i32_trunc_sat_f32_u(0x7FC0_0000) == 0
+    assert i32_trunc_sat_f32_u(0xBF80_0000) == 0
+    assert i32_trunc_sat_f32_u(0xFF80_0000) == 0
+    assert i32_trunc_sat_f32_u(0x4F80_0000) == -1
+    assert i32_trunc_sat_f32_u(0x7F80_0000) == -1
+
+    assert i32_trunc_sat_f64_s(0x7FF8_0000_0000_0000) == 0
+    assert i32_trunc_sat_f64_s(0xFFF0_0000_0000_0000) == std.i32.MIN
+    assert i32_trunc_sat_f64_s(0x7FF0_0000_0000_0000) == std.i32.MAX
+    assert i32_trunc_sat_f64_s(0xC1E0_0000_0020_0000) == std.i32.MIN
+    assert i32_trunc_sat_f64_s(0x41E0_0000_0000_0000) == std.i32.MAX
+
+    assert i32_trunc_sat_f64_u(0x7FF8_0000_0000_0000) == 0
+    assert i32_trunc_sat_f64_u(0xBFF0_0000_0000_0000) == 0
+    assert i32_trunc_sat_f64_u(0x41F0_0000_0000_0000) == -1
+
+    assert i64_trunc_sat_f32_s(0x7FC0_0000) == 0
+    assert i64_trunc_sat_f32_s(0xFF80_0000) == std.i64.MIN
+    assert i64_trunc_sat_f32_s(0x5F00_0000) == std.i64.MAX
+
+    assert i64_trunc_sat_f32_u(0x7FC0_0000) == 0
+    assert i64_trunc_sat_f32_u(0xBF80_0000) == 0
+    assert i64_trunc_sat_f32_u(0x5F80_0000) == -1
+
+    assert i64_trunc_sat_f64_s(0x7FF8_0000_0000_0000) == 0
+    assert i64_trunc_sat_f64_s(0xFFF0_0000_0000_0000) == std.i64.MIN
+    assert i64_trunc_sat_f64_s(0x43E0_0000_0000_0000) == std.i64.MAX
+
+    assert i64_trunc_sat_f64_u(0x7FF8_0000_0000_0000) == 0
+    assert i64_trunc_sat_f64_u(0xBFF0_0000_0000_0000) == 0
+    assert i64_trunc_sat_f64_u(0x43F0_0000_0000_0000) == -1
+}
+
+// ============================================================================
+// Float conversions (int -> float, demote, promote)
+// ============================================================================
+
+test "float conversions convert demote promote" {
+    assert f32_convert_i32_s(0) == 0x0000_0000
+    assert f32_convert_i32_s(-1) == 0xBF80_0000
+    assert f32_convert_i32_s(std.i32.MIN) == 0xCF00_0000
+    assert f32_convert_i32_s(std.i32.MAX) == 0x4F00_0000 // rounds up to 2^31
+
+    assert f32_convert_i32_u(0) == 0x0000_0000
+    assert f32_convert_i32_u(-1) == 0x4F80_0000 // u32.MAX rounds to 2^32
+
+    assert f32_convert_i64_s(0) == 0x0000_0000
+    assert f32_convert_i64_s(std.i64.MIN) == 0xDF00_0000
+    assert f32_convert_i64_s(std.i64.MAX) == 0x5F00_0000
+
+    assert f32_convert_i64_u(0) == 0x0000_0000
+    assert f32_convert_i64_u(-1) == 0x5F80_0000 // u64.MAX rounds to 2^64
+
+    assert f64_convert_i32_s(std.i32.MIN) == 0xC1E0_0000_0000_0000
+    assert f64_convert_i32_s(std.i32.MAX) == 0x41DF_FFFF_FFC0_0000
+    assert f64_convert_i32_u(-1) == 0x41EF_FFFF_FFE0_0000 // 4294967295.0 exact
+
+    assert f64_convert_i64_s(std.i64.MIN) == 0xC3E0_0000_0000_0000
+    assert f64_convert_i64_s(std.i64.MAX) == 0x43E0_0000_0000_0000
+    assert f64_convert_i64_u(-1) == 0x43F0_0000_0000_0000
+
+    assert f32_convert_i32_s(0x0100_0001) == 0x4B80_0000 // ties-to-even: 2^24+1 -> 2^24
+    assert f32_convert_i32_s(0x0100_0003) == 0x4B80_0002 // ties-to-even: 2^24+3 -> 2^24+4
+    assert f64_convert_i64_s(0x0020_0000_0000_0001) == 0x4340_0000_0000_0000 // 2^53+1 -> 2^53
+    assert f64_convert_i64_s(0x0020_0000_0000_0003) == 0x4340_0000_0000_0002 // 2^53+3 -> 2^53+4
+    assert f64_convert_i64_u(u64_bits_to_i64(0xFFFF_FFFF_FFFF_F800)) == 0x43EF_FFFF_FFFF_FFFF
+    assert f64_convert_i64_u(u64_bits_to_i64(0xFFFF_FFFF_FFFF_FC00)) == 0x43F0_0000_0000_0000
+
+    // demote f64 -> f32
+    assert f32_demote_f64(0x0000_0000_0000_0000) == 0x0000_0000
+    assert f32_demote_f64(0x8000_0000_0000_0000) == 0x8000_0000
+    assert f32_demote_f64(0x7FF0_0000_0000_0000) == 0x7F80_0000
+    assert f32_demote_f64(0xFFF0_0000_0000_0000) == 0xFF80_0000
+    assert f32_demote_f64(0x7FF0_0000_0000_0001) == 0x7FC0_0000 // sNaN -> canon qNaN
+    assert f32_demote_f64(0x36A0_0000_0000_0000) == 0x0000_0001 // 2^-149 -> min subnormal
+    assert f32_demote_f64(0xB6A0_0000_0000_0000) == 0x8000_0001 // -2^-149 -> neg min subnormal
+    assert f32_demote_f64(0x7FEF_FFFF_FFFF_FFFF) == 0x7F80_0000 // f64.MAX -> +inf
+
+    // promote f32 -> f64
+    assert f64_promote_f32(0x0000_0000) == 0x0000_0000_0000_0000
+    assert f64_promote_f32(0x8000_0000) == 0x8000_0000_0000_0000
+    assert f64_promote_f32(0x7F80_0000) == 0x7FF0_0000_0000_0000
+    assert f64_promote_f32(0xFF80_0000) == 0xFFF0_0000_0000_0000
+    assert f64_promote_f32(0x7F80_0001) == 0x7FF8_0000_0000_0000 // sNaN -> canon qNaN
+    assert f64_promote_f32(0x0000_0001) == 0x36A0_0000_0000_0000 // 2^-149 exact
+    assert f64_promote_f32(0x8000_0001) == 0xB6A0_0000_0000_0000 // -2^-149 exact
+}
