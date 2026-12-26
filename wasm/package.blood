@@ -3,7 +3,7 @@ Package {
     version: "0.1.0"
     caps: []
     ffi: Ffi {
-        symbols: ["bloodywasm_run_json"]
+        symbols: ["bloodywasm_run_json", "bloodywasm_abi_version"]
     }
     deps: [
         Dep { name: "bloodywasm", caps: [] }
