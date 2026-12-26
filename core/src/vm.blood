@@ -1109,6 +1109,18 @@ pub fn Store.call_func_addr(
                 Op.I8x16LeU => { let (a, b) = pop2_v128(mut stack)?; let o = simd_i8x16_cmp(a, b, 7); stack.push(Val.V128 { lo: o.lo, hi: o.hi }); cur_pc += 1 }
                 Op.I8x16GeS => { let (a, b) = pop2_v128(mut stack)?; let o = simd_i8x16_cmp(a, b, 8); stack.push(Val.V128 { lo: o.lo, hi: o.hi }); cur_pc += 1 }
                 Op.I8x16GeU => { let (a, b) = pop2_v128(mut stack)?; let o = simd_i8x16_cmp(a, b, 9); stack.push(Val.V128 { lo: o.lo, hi: o.hi }); cur_pc += 1 }
+                Op.F32x4Eq => { let (a, b) = pop2_v128(mut stack)?; let o = simd_f32x4_cmp(a, b, 0); stack.push(Val.V128 { lo: o.lo, hi: o.hi }); cur_pc += 1 }
+                Op.F32x4Ne => { let (a, b) = pop2_v128(mut stack)?; let o = simd_f32x4_cmp(a, b, 1); stack.push(Val.V128 { lo: o.lo, hi: o.hi }); cur_pc += 1 }
+                Op.F32x4Lt => { let (a, b) = pop2_v128(mut stack)?; let o = simd_f32x4_cmp(a, b, 2); stack.push(Val.V128 { lo: o.lo, hi: o.hi }); cur_pc += 1 }
+                Op.F32x4Gt => { let (a, b) = pop2_v128(mut stack)?; let o = simd_f32x4_cmp(a, b, 3); stack.push(Val.V128 { lo: o.lo, hi: o.hi }); cur_pc += 1 }
+                Op.F32x4Le => { let (a, b) = pop2_v128(mut stack)?; let o = simd_f32x4_cmp(a, b, 4); stack.push(Val.V128 { lo: o.lo, hi: o.hi }); cur_pc += 1 }
+                Op.F32x4Ge => { let (a, b) = pop2_v128(mut stack)?; let o = simd_f32x4_cmp(a, b, 5); stack.push(Val.V128 { lo: o.lo, hi: o.hi }); cur_pc += 1 }
+                Op.F64x2Eq => { let (a, b) = pop2_v128(mut stack)?; let o = simd_f64x2_cmp(a, b, 0); stack.push(Val.V128 { lo: o.lo, hi: o.hi }); cur_pc += 1 }
+                Op.F64x2Ne => { let (a, b) = pop2_v128(mut stack)?; let o = simd_f64x2_cmp(a, b, 1); stack.push(Val.V128 { lo: o.lo, hi: o.hi }); cur_pc += 1 }
+                Op.F64x2Lt => { let (a, b) = pop2_v128(mut stack)?; let o = simd_f64x2_cmp(a, b, 2); stack.push(Val.V128 { lo: o.lo, hi: o.hi }); cur_pc += 1 }
+                Op.F64x2Gt => { let (a, b) = pop2_v128(mut stack)?; let o = simd_f64x2_cmp(a, b, 3); stack.push(Val.V128 { lo: o.lo, hi: o.hi }); cur_pc += 1 }
+                Op.F64x2Le => { let (a, b) = pop2_v128(mut stack)?; let o = simd_f64x2_cmp(a, b, 4); stack.push(Val.V128 { lo: o.lo, hi: o.hi }); cur_pc += 1 }
+                Op.F64x2Ge => { let (a, b) = pop2_v128(mut stack)?; let o = simd_f64x2_cmp(a, b, 5); stack.push(Val.V128 { lo: o.lo, hi: o.hi }); cur_pc += 1 }
                 Op.V128Not => { let a = pop_v128(mut stack)?; stack.push(Val.V128 { lo: ~a.lo, hi: ~a.hi }); cur_pc += 1 }
                 Op.V128And => { let (a, b) = pop2_v128(mut stack)?; stack.push(Val.V128 { lo: a.lo & b.lo, hi: a.hi & b.hi }); cur_pc += 1 }
                 Op.V128Andnot => { let (a, b) = pop2_v128(mut stack)?; stack.push(Val.V128 { lo: a.lo & (~b.lo), hi: a.hi & (~b.hi) }); cur_pc += 1 }
@@ -1318,6 +1330,60 @@ pub fn Store.call_func_addr(
                 Op.I64x2Mul => {
                     let (a, b) = pop2_v128(mut stack)?
                     stack.push(Val.V128 { lo: wrap_mul_u64(a.lo, b.lo), hi: wrap_mul_u64(a.hi, b.hi) })
+                    cur_pc += 1
+                }
+                Op.F32x4Abs => { let a = pop_v128(mut stack)?; let o = simd_f32x4_unop(a, 0); stack.push(Val.V128 { lo: o.lo, hi: o.hi }); cur_pc += 1 }
+                Op.F32x4Neg => { let a = pop_v128(mut stack)?; let o = simd_f32x4_unop(a, 1); stack.push(Val.V128 { lo: o.lo, hi: o.hi }); cur_pc += 1 }
+                Op.F32x4Sqrt => { let a = pop_v128(mut stack)?; let o = simd_f32x4_unop(a, 2); stack.push(Val.V128 { lo: o.lo, hi: o.hi }); cur_pc += 1 }
+                Op.F32x4Add => { let (a, b) = pop2_v128(mut stack)?; let o = simd_f32x4_binop(a, b, 0); stack.push(Val.V128 { lo: o.lo, hi: o.hi }); cur_pc += 1 }
+                Op.F32x4Sub => { let (a, b) = pop2_v128(mut stack)?; let o = simd_f32x4_binop(a, b, 1); stack.push(Val.V128 { lo: o.lo, hi: o.hi }); cur_pc += 1 }
+                Op.F32x4Mul => { let (a, b) = pop2_v128(mut stack)?; let o = simd_f32x4_binop(a, b, 2); stack.push(Val.V128 { lo: o.lo, hi: o.hi }); cur_pc += 1 }
+                Op.F32x4Div => { let (a, b) = pop2_v128(mut stack)?; let o = simd_f32x4_binop(a, b, 3); stack.push(Val.V128 { lo: o.lo, hi: o.hi }); cur_pc += 1 }
+                Op.F32x4Min => { let (a, b) = pop2_v128(mut stack)?; let o = simd_f32x4_binop(a, b, 4); stack.push(Val.V128 { lo: o.lo, hi: o.hi }); cur_pc += 1 }
+                Op.F32x4Max => { let (a, b) = pop2_v128(mut stack)?; let o = simd_f32x4_binop(a, b, 5); stack.push(Val.V128 { lo: o.lo, hi: o.hi }); cur_pc += 1 }
+                Op.F64x2Abs => {
+                    let a = pop_v128(mut stack)?
+                    stack.push(Val.V128 { lo: f64_abs(a.lo), hi: f64_abs(a.hi) })
+                    cur_pc += 1
+                }
+                Op.F64x2Neg => {
+                    let a = pop_v128(mut stack)?
+                    stack.push(Val.V128 { lo: f64_neg(a.lo), hi: f64_neg(a.hi) })
+                    cur_pc += 1
+                }
+                Op.F64x2Sqrt => {
+                    let a = pop_v128(mut stack)?
+                    stack.push(Val.V128 { lo: f64_sqrt(a.lo), hi: f64_sqrt(a.hi) })
+                    cur_pc += 1
+                }
+                Op.F64x2Add => {
+                    let (a, b) = pop2_v128(mut stack)?
+                    stack.push(Val.V128 { lo: f64_add(a.lo, b.lo), hi: f64_add(a.hi, b.hi) })
+                    cur_pc += 1
+                }
+                Op.F64x2Sub => {
+                    let (a, b) = pop2_v128(mut stack)?
+                    stack.push(Val.V128 { lo: f64_sub(a.lo, b.lo), hi: f64_sub(a.hi, b.hi) })
+                    cur_pc += 1
+                }
+                Op.F64x2Mul => {
+                    let (a, b) = pop2_v128(mut stack)?
+                    stack.push(Val.V128 { lo: f64_mul(a.lo, b.lo), hi: f64_mul(a.hi, b.hi) })
+                    cur_pc += 1
+                }
+                Op.F64x2Div => {
+                    let (a, b) = pop2_v128(mut stack)?
+                    stack.push(Val.V128 { lo: f64_div(a.lo, b.lo), hi: f64_div(a.hi, b.hi) })
+                    cur_pc += 1
+                }
+                Op.F64x2Min => {
+                    let (a, b) = pop2_v128(mut stack)?
+                    stack.push(Val.V128 { lo: f64_min(a.lo, b.lo), hi: f64_min(a.hi, b.hi) })
+                    cur_pc += 1
+                }
+                Op.F64x2Max => {
+                    let (a, b) = pop2_v128(mut stack)?
+                    stack.push(Val.V128 { lo: f64_max(a.lo, b.lo), hi: f64_max(a.hi, b.hi) })
                     cur_pc += 1
                 }
             }
@@ -1864,4 +1930,80 @@ priv fn simd_i32x4_binop(a: V128Bits, b: V128Bits, kind: u8) -> V128Bits {
         out = v128_set_u32(out, i.to_u8(), r)
     }
     out
+}
+
+priv fn simd_f32x4_unop(a: V128Bits, kind: u8) -> V128Bits {
+    let out = V128Bits { lo: 0, hi: 0 }
+    for i in 0..4 {
+        let x = v128_get_u32(a, i.to_u8())
+        let r = if kind == 0 {
+            f32_abs(x)
+        } else if kind == 1 {
+            f32_neg(x)
+        } else {
+            f32_sqrt(x)
+        }
+        out = v128_set_u32(out, i.to_u8(), r)
+    }
+    out
+}
+
+priv fn simd_f32x4_binop(a: V128Bits, b: V128Bits, kind: u8) -> V128Bits {
+    let out = V128Bits { lo: 0, hi: 0 }
+    for i in 0..4 {
+        let x = v128_get_u32(a, i.to_u8())
+        let y = v128_get_u32(b, i.to_u8())
+        let r = match kind {
+            0 => f32_add(x, y)
+            1 => f32_sub(x, y)
+            2 => f32_mul(x, y)
+            3 => f32_div(x, y)
+            4 => f32_min(x, y)
+            _ => f32_max(x, y)
+        }
+        out = v128_set_u32(out, i.to_u8(), r)
+    }
+    out
+}
+
+priv fn simd_f32x4_cmp(a: V128Bits, b: V128Bits, kind: u8) -> V128Bits {
+    let out = V128Bits { lo: 0, hi: 0 }
+    for i in 0..4 {
+        let x = v128_get_u32(a, i.to_u8())
+        let y = v128_get_u32(b, i.to_u8())
+        let c = match kind {
+            0 => f32_eq(x, y)
+            1 => f32_ne(x, y)
+            2 => f32_lt(x, y)
+            3 => f32_gt(x, y)
+            4 => f32_le(x, y)
+            _ => f32_ge(x, y)
+        }
+        let mask: u32 = if c != 0 { 0xFFFF_FFFF } else { 0 }
+        out = v128_set_u32(out, i.to_u8(), mask)
+    }
+    out
+}
+
+priv fn simd_f64x2_cmp(a: V128Bits, b: V128Bits, kind: u8) -> V128Bits {
+    let lo_c = match kind {
+        0 => f64_eq(a.lo, b.lo)
+        1 => f64_ne(a.lo, b.lo)
+        2 => f64_lt(a.lo, b.lo)
+        3 => f64_gt(a.lo, b.lo)
+        4 => f64_le(a.lo, b.lo)
+        _ => f64_ge(a.lo, b.lo)
+    }
+    let hi_c = match kind {
+        0 => f64_eq(a.hi, b.hi)
+        1 => f64_ne(a.hi, b.hi)
+        2 => f64_lt(a.hi, b.hi)
+        3 => f64_gt(a.hi, b.hi)
+        4 => f64_le(a.hi, b.hi)
+        _ => f64_ge(a.hi, b.hi)
+    }
+    V128Bits {
+        lo: if lo_c != 0 { 0xFFFF_FFFF_FFFF_FFFF } else { 0 }
+        hi: if hi_c != 0 { 0xFFFF_FFFF_FFFF_FFFF } else { 0 }
+    }
 }

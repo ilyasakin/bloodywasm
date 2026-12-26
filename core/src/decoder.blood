@@ -832,6 +832,18 @@ priv fn decode_simd_op(
         42 => Op.I8x16LeU
         43 => Op.I8x16GeS
         44 => Op.I8x16GeU
+        65 => Op.F32x4Eq
+        66 => Op.F32x4Ne
+        67 => Op.F32x4Lt
+        68 => Op.F32x4Gt
+        69 => Op.F32x4Le
+        70 => Op.F32x4Ge
+        71 => Op.F64x2Eq
+        72 => Op.F64x2Ne
+        73 => Op.F64x2Lt
+        74 => Op.F64x2Gt
+        75 => Op.F64x2Le
+        76 => Op.F64x2Ge
         77 => Op.V128Not
         78 => Op.V128And
         79 => Op.V128Andnot
@@ -926,6 +938,24 @@ priv fn decode_simd_op(
         206 => Op.I64x2Add
         209 => Op.I64x2Sub
         213 => Op.I64x2Mul
+        224 => Op.F32x4Abs
+        225 => Op.F32x4Neg
+        227 => Op.F32x4Sqrt
+        228 => Op.F32x4Add
+        229 => Op.F32x4Sub
+        230 => Op.F32x4Mul
+        231 => Op.F32x4Div
+        232 => Op.F32x4Min
+        233 => Op.F32x4Max
+        236 => Op.F64x2Abs
+        237 => Op.F64x2Neg
+        239 => Op.F64x2Sqrt
+        240 => Op.F64x2Add
+        241 => Op.F64x2Sub
+        242 => Op.F64x2Mul
+        243 => Op.F64x2Div
+        244 => Op.F64x2Min
+        245 => Op.F64x2Max
         _ => fail DecodeError { message: "unsupported 0xFD SIMD opcode ${std.text.show(sub)}" }
     }
 }
