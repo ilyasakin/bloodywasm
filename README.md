@@ -1,5 +1,9 @@
 ![bloodywasm](docs/assets/bloodywasm-banner.png)
 
+[![Live Demo](https://img.shields.io/badge/Live%20Demo-ilyasakin.dev%2Fbloodywasm-e5192e?style=for-the-badge)](https://ilyasakin.dev/bloodywasm/)
+
+> **Try it live in your browser:** **[ilyasakin.dev/bloodywasm](https://ilyasakin.dev/bloodywasm/)** — Interactive zero-dependency **Wasm-in-Wasm & WASI-in-Wasm playground** running `bloodywasm.wasm` (0 imports) side-by-side against browser V8 with live fuel metering and drag-and-drop `.wasm` execution.
+
 # bloodywasm v1.0.0
 
 A **pure Blood (`caps: []`) WebAssembly 1.0 + WASI Preview 1 runtime** (plus bulk memory & `v128` SIMD extensions) with **zero `unsafe` blocks** and compile-time proven **zero host syscalls** — compiling from one codebase into:
@@ -54,9 +58,9 @@ Built with `./scripts/build.sh --release --emit-c` (`blood build --release --opt
 <!-- RELEASE_SIZES_START -->
 | Artifact | Raw | `gzip -9` | `brotli -Z` | Notes |
 |---|---:|---:|---:|---|
-| `dist/bloodywasm` | 567,943 B (554.6 KiB) | 307,769 B (300.6 KiB) | 253,618 B (247.7 KiB) | Native CLI binary |
-| `dist/bloodywasm.wasm` | 537,336 B (524.7 KiB) | 153,786 B (150.2 KiB) | 115,357 B (112.7 KiB) | **0 imports**, pure Wasm-in-Wasm |
-| `dist/libbloodywasm.dylib` | 451,088 B (440.5 KiB) | 231,620 B (226.2 KiB) | 191,508 B (187.0 KiB) | Native C ABI shared library (+ `dist/bloodywasm.h`) |
+| `dist/bloodywasm` | 567,943 B (554.6 KiB) | 308,488 B (301.3 KiB) | 253,966 B (248.0 KiB) | Native CLI binary |
+| `dist/bloodywasm.wasm` | 545,921 B (533.1 KiB) | 155,130 B (151.5 KiB) | 115,919 B (113.2 KiB) | **0 imports**, pure Wasm-in-Wasm |
+| `dist/libbloodywasm.dylib` | 451,104 B (440.5 KiB) | 232,374 B (226.9 KiB) | 191,655 B (187.2 KiB) | Native C ABI shared library (+ `dist/bloodywasm.h`) |
 <!-- RELEASE_SIZES_END -->
 
 ---
