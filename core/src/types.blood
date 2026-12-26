@@ -364,6 +364,18 @@ pub enum Op {
     I8x16LeU
     I8x16GeS
     I8x16GeU
+    F32x4Eq
+    F32x4Ne
+    F32x4Lt
+    F32x4Gt
+    F32x4Le
+    F32x4Ge
+    F64x2Eq
+    F64x2Ne
+    F64x2Lt
+    F64x2Gt
+    F64x2Le
+    F64x2Ge
     V128Not
     V128And
     V128Andnot
@@ -420,6 +432,24 @@ pub enum Op {
     I64x2Add
     I64x2Sub
     I64x2Mul
+    F32x4Abs
+    F32x4Neg
+    F32x4Sqrt
+    F32x4Add
+    F32x4Sub
+    F32x4Mul
+    F32x4Div
+    F32x4Min
+    F32x4Max
+    F64x2Abs
+    F64x2Neg
+    F64x2Sqrt
+    F64x2Add
+    F64x2Sub
+    F64x2Mul
+    F64x2Div
+    F64x2Min
+    F64x2Max
 }
 
 pub struct FuncBody {
