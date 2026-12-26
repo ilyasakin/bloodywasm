@@ -1,0 +1,186 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  BLOOD_VERSION: v0.0.23
+  WASM_TOOLS_VERSION: 1.264.0
+
+jobs:
+  verify:
+    name: Build, Test, Spec & Parity (${{ matrix.label }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            label: linux-x64
+            wasm_tools_target: x86_64-linux
+            shared_lib: dist/libbloodywasm.so
+          - os: macos-15
+            label: macos-arm64
+            wasm_tools_target: aarch64-macos
+            shared_lib: dist/libbloodywasm.dylib
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Install native & Wasm linker toolchain (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang lld gcc brotli curl ca-certificates
+
+      - name: Install Wasm linker toolchain (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          brew install lld brotli
+
+      - name: Cache Blood toolchain
+        id: blood-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.blood
+          key: blood-${{ runner.os }}-${{ runner.arch }}-${{ env.BLOOD_VERSION }}
+
+      - name: Install Blood toolchain
+        if: steps.blood-cache.outputs.cache-hit != 'true'
+        run: |
+          curl -fsSL https://blood-lang.org/install.sh | sh -s -- --version "${BLOOD_VERSION}"
+
+      - name: Add Blood to PATH
+        run: |
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+          "$HOME/.blood/bin/blood" --version
+
+      - name: Cache wasm-tools
+        id: wasm-tools-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.local/wasm-tools
+          key: wasm-tools-${{ matrix.wasm_tools_target }}-${{ env.WASM_TOOLS_VERSION }}
+
+      - name: Install wasm-tools
+        if: steps.wasm-tools-cache.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p "$HOME/.local/wasm-tools"
+          ARCHIVE="wasm-tools-${WASM_TOOLS_VERSION}-${{ matrix.wasm_tools_target }}"
+          URL="https://github.com/bytecodealliance/wasm-tools/releases/download/v${WASM_TOOLS_VERSION}/${ARCHIVE}.tar.gz"
+          curl -fsSL "$URL" | tar -xz -C "$HOME/.local/wasm-tools" --strip-components=1 "${ARCHIVE}/wasm-tools"
+          chmod +x "$HOME/.local/wasm-tools/wasm-tools"
+
+      - name: Add wasm-tools to PATH
+        run: |
+          echo "$HOME/.local/wasm-tools" >> "$GITHUB_PATH"
+          "$HOME/.local/wasm-tools/wasm-tools" --version
+
+      - name: Verify caps:[] & zero unsafe invariants in core/ and wasm/
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            const path = require("node:path");
+            for (const f of ["core/package.blood", "wasm/package.blood"]) {
+              const txt = fs.readFileSync(f, "utf8");
+              if (!/caps\s*:\s*\[\s*\]/.test(txt)) {
+                console.error(`FAIL: ${f} must declare caps: []`);
+                process.exit(1);
+              }
+              console.log(`OK: ${f} declares caps: []`);
+            }
+            const scanDir = (dir) => {
+              for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+                const full = path.join(dir, entry.name);
+                if (entry.isDirectory()) scanDir(full);
+                else if (entry.name.endsWith(".blood")) {
+                  const lines = fs.readFileSync(full, "utf8").split(/\r?\n/);
+                  lines.forEach((line, idx) => {
+                    const code = line.replace(/\/\/.*$/, "");
+                    if (/\b(unsafe|std\.Unsafe)\b/.test(code)) {
+                      console.error(`FAIL: unsafe usage in ${full}:${idx + 1}: ${line.trim()}`);
+                      process.exit(1);
+                    }
+                  });
+                }
+              }
+            };
+            scanDir("core");
+            scanDir("wasm");
+            console.log("OK: zero unsafe blocks or std.Unsafe references in core/ and wasm/");
+          '
+
+      - name: Blood check, test, and lint
+        run: |
+          blood check
+          blood test
+          blood lint
+
+      - name: Build release Native, Wasm-in-Wasm & C ABI
+        run: |
+          ./scripts/build.sh --release --emit-c
+
+      - name: Verify zero host imports on dist/bloodywasm.wasm
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            const mod = new WebAssembly.Module(fs.readFileSync("dist/bloodywasm.wasm"));
+            const imports = WebAssembly.Module.imports(mod);
+            if (imports.length !== 0) {
+              console.error("FAIL: unexpected Wasm imports:", imports);
+              process.exit(1);
+            }
+            console.log(`OK: dist/bloodywasm.wasm has 0 imports (${WebAssembly.Module.exports(mod).length} exports)`);
+          '
+
+      - name: Run 3-way differential parity (V8 == Native == Wasm-in-Wasm)
+        run: |
+          node parity/run.mjs
+
+      - name: Cache official WebAssembly/spec fixtures
+        uses: actions/cache@v4
+        with:
+          path: parity/spec
+          key: wasm-spec-w3c-1.0-${{ matrix.wasm_tools_target }}-${{ env.WASM_TOOLS_VERSION }}
+
+      - name: Run official WebAssembly/spec (w3c-1.0) suite + Wasm-in-Wasm parity
+        run: |
+          node parity/spec_runner.mjs --strict-wasm1 --parity --fail-on-error
+
+      - name: Run C embedder smoke test
+        run: |
+          sh ./cabi/run_smoke.sh
+
+      - name: Run JS/TS SDK tests
+        run: |
+          node sdk/js/test.mjs
+
+      - name: Check harness & benchmark script syntax
+        run: |
+          node --check parity/run.mjs parity/spec_runner.mjs parity/inception_bloodkit.mjs parity/inception_blooddoom.mjs bench/run.mjs
+
+      - name: Upload release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: bloodywasm-${{ matrix.label }}
+          path: |
+            dist/bloodywasm
+            dist/bloodywasm.wasm
+            ${{ matrix.shared_lib }}
+            dist/bloodywasm.h
+          if-no-files-found: warn
