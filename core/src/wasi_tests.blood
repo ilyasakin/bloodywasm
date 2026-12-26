@@ -1,0 +1,723 @@
+namespace bloodywasm
+
+priv fn i32_val(v: u32) -> Val {
+    Val.I32 { v: u32_bits_to_i32(v) }
+}
+
+priv fn i64_val(v: u64) -> Val {
+    Val.I64 { v: u64_bits_to_i64(v) }
+}
+
+priv fn i64_signed_val(v: i64) -> Val {
+    Val.I64 { v }
+}
+
+priv fn expect_errno(res: Vec<Val>) -> u32 {
+    assert res.len() == 1
+    match res[0] {
+        Val.I32 { v } => i32_to_u32_bits(v)
+        _ => {
+            assert false
+            9999
+        }
+    }
+}
+
+priv fn write_cstr_bytes(mut mem: LinearMemory, addr: u32, s: str) -> u32 fails { Trap } {
+    let bytes = std.bytes.of_str(s)
+    let len = bytes.len().to_u32()
+    mem.write_slice(addr, bytes)?
+    len
+}
+
+priv fn read_nul_str(mem: LinearMemory, ptr: u32) -> str fails { Trap, std.Malformed } {
+    let bytes: Vec<u8> = []
+    let cur = ptr.to_u64()
+    while true {
+        let b = mem.load_u8(cur)?
+        if b == 0 { break }
+        bytes.push(b)
+        cur += 1
+    }
+    std.text.from_utf8(bytes)?
+}
+
+test "wasi import signatures cover preview1 syscalls" {
+    let s_write = wasi_import_sig("fd_write")
+    assert s_write is .Some(_)
+    if s_write is .Some(ft) {
+        assert ft.params.len() == 4
+        assert ft.results.len() == 1
+    }
+
+    let s_open = wasi_import_sig("path_open")
+    assert s_open is .Some(_)
+    if s_open is .Some(ft) {
+        assert ft.params.len() == 9
+        assert ft.results.len() == 1
+    }
+
+    let s_exit = wasi_import_sig("proc_exit")
+    assert s_exit is .Some(_)
+    if s_exit is .Some(ft) {
+        assert ft.params.len() == 1
+        assert ft.results.is_empty()
+    }
+
+    let s_yield = wasi_import_sig("sched_yield")
+    assert s_yield is .Some(_)
+    if s_yield is .Some(ft) {
+        assert ft.params.is_empty()
+        assert ft.results.len() == 1
+    }
+
+    assert wasi_import_sig("args_sizes_get") is .Some(_)
+    assert wasi_import_sig("args_get") is .Some(_)
+    assert wasi_import_sig("environ_sizes_get") is .Some(_)
+    assert wasi_import_sig("environ_get") is .Some(_)
+    assert wasi_import_sig("clock_time_get") is .Some(_)
+    assert wasi_import_sig("clock_res_get") is .Some(_)
+    assert wasi_import_sig("random_get") is .Some(_)
+    assert wasi_import_sig("poll_oneoff") is .Some(_)
+    assert wasi_import_sig("fd_readdir") is .Some(_)
+    assert wasi_import_sig("path_rename") is .Some(_)
+    assert wasi_import_sig("nonexistent_wasi_fn") is .None
+}
+
+test "wasi fd_write multi-iovec to stdout and stderr" {
+    let w = WasiState.new(WasiConfig.default())
+    let mem = LinearMemory.new(1, .Some(1))?
+
+    // Write "hello " at 100 and "wasi!" at 200
+    let l1 = write_cstr_bytes(mut mem, 100, "hello ")?
+    let l2 = write_cstr_bytes(mut mem, 200, "wasi!")?
+
+    // iovecs at 0: [(100, l1), (200, l2)]
+    mem.store_u32(0, 100)?
+    mem.store_u32(4, l1)?
+    mem.store_u32(8, 200)?
+    mem.store_u32(12, l2)?
+
+    let r1 = w.call("fd_write", [i32_val(1), i32_val(0), i32_val(2), i32_val(32)], mut mem)?
+    assert expect_errno(r1) == WASI_ERRNO_SUCCESS
+    assert mem.load_u32(32)? == 11
+    assert std.text.from_utf8(w.stdout_bytes())? == "hello wasi!"
+
+    // Write to stderr (fd=2)
+    let le = write_cstr_bytes(mut mem, 300, "err-msg")?
+    mem.store_u32(64, 300)?
+    mem.store_u32(68, le)?
+    let r2 = w.call("fd_write", [i32_val(2), i32_val(64), i32_val(1), i32_val(80)], mut mem)?
+    assert expect_errno(r2) == WASI_ERRNO_SUCCESS
+    assert mem.load_u32(80)? == 7
+    assert std.text.from_utf8(w.stderr_bytes())? == "err-msg"
+
+    // Writing to stdin (fd=0) or invalid fd (fd=99) fails with BADF
+    let r_stdin = w.call("fd_write", [i32_val(0), i32_val(64), i32_val(1), i32_val(80)], mut mem)?
+    assert expect_errno(r_stdin) == WASI_ERRNO_BADF
+    let r_bad = w.call("fd_write", [i32_val(99), i32_val(64), i32_val(1), i32_val(80)], mut mem)?
+    assert expect_errno(r_bad) == WASI_ERRNO_BADF
+}
+
+test "wasi fd_read multi-iovec from stdin until EOF" {
+    let w = WasiState.new(WasiConfig { stdin: std.bytes.of_str("abcdef123") })
+    let mem = LinearMemory.new(1, .Some(1))?
+
+    // Two iovecs: 3 bytes at 100, 4 bytes at 200 -> reads "abc" + "def1" (7 bytes)
+    mem.store_u32(0, 100)?
+    mem.store_u32(4, 3)?
+    mem.store_u32(8, 200)?
+    mem.store_u32(12, 4)?
+
+    let r1 = w.call("fd_read", [i32_val(0), i32_val(0), i32_val(2), i32_val(32)], mut mem)?
+    assert expect_errno(r1) == WASI_ERRNO_SUCCESS
+    assert mem.load_u32(32)? == 7
+    assert std.text.from_utf8(mem.read_slice(100, 3)?)? == "abc"
+    assert std.text.from_utf8(mem.read_slice(200, 4)?)? == "def1"
+
+    // Second read gets remaining 2 bytes "23"
+    let r2 = w.call("fd_read", [i32_val(0), i32_val(0), i32_val(2), i32_val(32)], mut mem)?
+    assert expect_errno(r2) == WASI_ERRNO_SUCCESS
+    assert mem.load_u32(32)? == 2
+    assert std.text.from_utf8(mem.read_slice(100, 2)?)? == "23"
+
+    // Third read gets 0 bytes (EOF)
+    let r3 = w.call("fd_read", [i32_val(0), i32_val(0), i32_val(2), i32_val(32)], mut mem)?
+    assert expect_errno(r3) == WASI_ERRNO_SUCCESS
+    assert mem.load_u32(32)? == 0
+
+    // Reading from stdout fails with BADF
+    let r_out = w.call("fd_read", [i32_val(1), i32_val(0), i32_val(1), i32_val(32)], mut mem)?
+    assert expect_errno(r_out) == WASI_ERRNO_BADF
+}
+
+test "wasi fd_prestat_get and fd_prestat_dir_name" {
+    let w = WasiState.new(WasiConfig { preopens: [".", "/work"] })
+    let mem = LinearMemory.new(1, .Some(1))?
+
+    // fd 3 -> "."
+    let r3 = w.call("fd_prestat_get", [i32_val(3), i32_val(0)], mut mem)?
+    assert expect_errno(r3) == WASI_ERRNO_SUCCESS
+    assert mem.load_u8(0)? == WASI_PREOPENTYPE_DIR
+    assert mem.load_u32(4)? == 1
+
+    let rn3 = w.call("fd_prestat_dir_name", [i32_val(3), i32_val(64), i32_val(1)], mut mem)?
+    assert expect_errno(rn3) == WASI_ERRNO_SUCCESS
+    assert std.text.from_utf8(mem.read_slice(64, 1)?)? == "."
+
+    // fd 4 -> "/work"
+    let r4 = w.call("fd_prestat_get", [i32_val(4), i32_val(16)], mut mem)?
+    assert expect_errno(r4) == WASI_ERRNO_SUCCESS
+    assert mem.load_u8(16)? == WASI_PREOPENTYPE_DIR
+    assert mem.load_u32(20)? == 5
+
+    // Buffer too small -> NAMETOOLONG
+    let r_small = w.call("fd_prestat_dir_name", [i32_val(4), i32_val(128), i32_val(3)], mut mem)?
+    assert expect_errno(r_small) == WASI_ERRNO_NAMETOOLONG
+
+    let rn4 = w.call("fd_prestat_dir_name", [i32_val(4), i32_val(128), i32_val(5)], mut mem)?
+    assert expect_errno(rn4) == WASI_ERRNO_SUCCESS
+    assert std.text.from_utf8(mem.read_slice(128, 5)?)? == "/work"
+
+    // fd 5 -> not a preopen -> BADF
+    let r5 = w.call("fd_prestat_get", [i32_val(5), i32_val(0)], mut mem)?
+    assert expect_errno(r5) == WASI_ERRNO_BADF
+}
+
+test "wasi path_open read seek tell pread pwrite and close" {
+    let w = WasiState.new(WasiConfig {
+        preopens: ["."]
+        files: [WasiFile { path: "sub/data.txt", data: std.bytes.of_str("0123456789"), writable: true }]
+    })
+    let mem = LinearMemory.new(1, .Some(1))?
+
+    // Open "sub/data.txt" for read + write + seek + tell
+    let plen = write_cstr_bytes(mut mem, 100, "sub/data.txt")?
+    let rights = WASI_RIGHT_FD_READ | WASI_RIGHT_FD_WRITE | WASI_RIGHT_FD_SEEK | WASI_RIGHT_FD_TELL
+    let ropen = w.call("path_open", [
+        i32_val(3), i32_val(0), i32_val(100), i32_val(plen), i32_val(0),
+        i64_val(rights), i64_val(0), i32_val(0), i32_val(200),
+    ], mut mem)?
+    assert expect_errno(ropen) == WASI_ERRNO_SUCCESS
+    let fd = mem.load_u32(200)?
+    assert fd >= 4
+
+    // Seek SET to 3
+    let rs1 = w.call("fd_seek", [i32_val(fd), i64_signed_val(3), i32_val(WASI_WHENCE_SET.to_u32()), i32_val(208)], mut mem)?
+    assert expect_errno(rs1) == WASI_ERRNO_SUCCESS
+    assert mem.load_u64(208)? == 3
+
+    // Tell returns 3
+    let rt1 = w.call("fd_tell", [i32_val(fd), i32_val(216)], mut mem)?
+    assert expect_errno(rt1) == WASI_ERRNO_SUCCESS
+    assert mem.load_u64(216)? == 3
+
+    // Read 4 bytes -> "3456", offset advances to 7
+    mem.store_u32(0, 300)?
+    mem.store_u32(4, 4)?
+    let rr = w.call("fd_read", [i32_val(fd), i32_val(0), i32_val(1), i32_val(224)], mut mem)?
+    assert expect_errno(rr) == WASI_ERRNO_SUCCESS
+    assert mem.load_u32(224)? == 4
+    assert std.text.from_utf8(mem.read_slice(300, 4)?)? == "3456"
+
+    // Seek CUR -2 -> 5
+    let rs2 = w.call("fd_seek", [i32_val(fd), i64_signed_val(-2), i32_val(WASI_WHENCE_CUR.to_u32()), i32_val(208)], mut mem)?
+    assert expect_errno(rs2) == WASI_ERRNO_SUCCESS
+    assert mem.load_u64(208)? == 5
+
+    // Seek END -1 -> 9
+    let rs3 = w.call("fd_seek", [i32_val(fd), i64_signed_val(-1), i32_val(WASI_WHENCE_END.to_u32()), i32_val(208)], mut mem)?
+    assert expect_errno(rs3) == WASI_ERRNO_SUCCESS
+    assert mem.load_u64(208)? == 9
+
+    // Seek before start -> INVAL
+    let rs_bad = w.call("fd_seek", [i32_val(fd), i64_signed_val(-100), i32_val(WASI_WHENCE_CUR.to_u32()), i32_val(208)], mut mem)?
+    assert expect_errno(rs_bad) == WASI_ERRNO_INVAL
+
+    // pread at offset 1 reads "12" without changing fd cursor (still 9)
+    mem.store_u32(0, 320)?
+    mem.store_u32(4, 2)?
+    let rpr = w.call("fd_pread", [i32_val(fd), i32_val(0), i32_val(1), i64_val(1), i32_val(224)], mut mem)?
+    assert expect_errno(rpr) == WASI_ERRNO_SUCCESS
+    assert std.text.from_utf8(mem.read_slice(320, 2)?)? == "12"
+    let rt2 = w.call("fd_tell", [i32_val(fd), i32_val(216)], mut mem)?
+    assert expect_errno(rt2) == WASI_ERRNO_SUCCESS
+    assert mem.load_u64(216)? == 9
+
+    // pwrite "XY" at offset 2 without moving cursor
+    let wl = write_cstr_bytes(mut mem, 340, "XY")?
+    mem.store_u32(0, 340)?
+    mem.store_u32(4, wl)?
+    let rpw = w.call("fd_pwrite", [i32_val(fd), i32_val(0), i32_val(1), i64_val(2), i32_val(224)], mut mem)?
+    assert expect_errno(rpw) == WASI_ERRNO_SUCCESS
+    let .Some(updated) = w.read_vfs_file("sub/data.txt") else {
+        assert false
+        return ()
+    }
+    assert std.text.from_utf8(updated)? == "01XY456789"
+
+    // Close fd, then tell fails with BADF
+    let rc = w.call("fd_close", [i32_val(fd)], mut mem)?
+    assert expect_errno(rc) == WASI_ERRNO_SUCCESS
+    let rt3 = w.call("fd_tell", [i32_val(fd), i32_val(216)], mut mem)?
+    assert expect_errno(rt3) == WASI_ERRNO_BADF
+
+    // Seek on stdout fails with SPIPE
+    let rs_pipe = w.call("fd_seek", [i32_val(1), i64_signed_val(0), i32_val(0), i32_val(208)], mut mem)?
+    assert expect_errno(rs_pipe) == WASI_ERRNO_SPIPE
+}
+
+test "wasi path_open create trunc excl append and sandbox traversal rejection" {
+    let w = WasiState.new(WasiConfig {
+        preopens: ["/sandbox"]
+        files: [
+            WasiFile { path: "secret.txt", data: std.bytes.of_str("topsecret"), writable: true }
+            WasiFile { path: "sandbox/ro.txt", data: std.bytes.of_str("readonly"), writable: false }
+        ]
+    })
+    let mem = LinearMemory.new(1, .Some(1))?
+    let rw = WASI_RIGHT_FD_READ | WASI_RIGHT_FD_WRITE | WASI_RIGHT_FD_SEEK | WASI_RIGHT_FD_TELL
+
+    // Sandbox traversal "../secret.txt" -> ACCES
+    let p_esc = write_cstr_bytes(mut mem, 100, "../secret.txt")?
+    let r_esc = w.call("path_open", [
+        i32_val(3), i32_val(0), i32_val(100), i32_val(p_esc), i32_val(0),
+        i64_val(WASI_RIGHT_FD_READ), i64_val(0), i32_val(0), i32_val(200),
+    ], mut mem)?
+    assert expect_errno(r_esc) == WASI_ERRNO_ACCES
+
+    // Nested sandbox traversal "a/../../secret.txt" -> ACCES
+    let p_esc2 = write_cstr_bytes(mut mem, 100, "a/../../secret.txt")?
+    let r_esc2 = w.call("path_open", [
+        i32_val(3), i32_val(0), i32_val(100), i32_val(p_esc2), i32_val(0),
+        i64_val(WASI_RIGHT_FD_READ), i64_val(0), i32_val(0), i32_val(200),
+    ], mut mem)?
+    assert expect_errno(r_esc2) == WASI_ERRNO_ACCES
+
+    // Absolute path "/secret.txt" -> ACCES
+    let p_abs = write_cstr_bytes(mut mem, 100, "/secret.txt")?
+    let r_abs = w.call("path_open", [
+        i32_val(3), i32_val(0), i32_val(100), i32_val(p_abs), i32_val(0),
+        i64_val(WASI_RIGHT_FD_READ), i64_val(0), i32_val(0), i32_val(200),
+    ], mut mem)?
+    assert expect_errno(r_abs) == WASI_ERRNO_ACCES
+
+    // Opening read-only file with FD_WRITE -> ACCES
+    let p_ro = write_cstr_bytes(mut mem, 100, "ro.txt")?
+    let r_ro_w = w.call("path_open", [
+        i32_val(3), i32_val(0), i32_val(100), i32_val(p_ro), i32_val(0),
+        i64_val(WASI_RIGHT_FD_WRITE), i64_val(0), i32_val(0), i32_val(200),
+    ], mut mem)?
+    assert expect_errno(r_ro_w) == WASI_ERRNO_ACCES
+
+    // Safe relative normalization "sub/../ro.txt" stays inside sandbox -> SUCCESS
+    let p_norm = write_cstr_bytes(mut mem, 100, "sub/../ro.txt")?
+    let r_norm = w.call("path_open", [
+        i32_val(3), i32_val(0), i32_val(100), i32_val(p_norm), i32_val(0),
+        i64_val(WASI_RIGHT_FD_READ), i64_val(0), i32_val(0), i32_val(200),
+    ], mut mem)?
+    assert expect_errno(r_norm) == WASI_ERRNO_SUCCESS
+
+    // Create new file with CREAT | EXCL
+    let p_new = write_cstr_bytes(mut mem, 100, "out.txt")?
+    let creat_excl = (WASI_OFLAGS_CREAT | WASI_OFLAGS_EXCL).to_u32()
+    let r_create = w.call("path_open", [
+        i32_val(3), i32_val(0), i32_val(100), i32_val(p_new), i32_val(creat_excl),
+        i64_val(rw), i64_val(0), i32_val(0), i32_val(200),
+    ], mut mem)?
+    assert expect_errno(r_create) == WASI_ERRNO_SUCCESS
+    let fd_out = mem.load_u32(200)?
+
+    // Second CREAT | EXCL fails with EXIST
+    let r_dup = w.call("path_open", [
+        i32_val(3), i32_val(0), i32_val(100), i32_val(p_new), i32_val(creat_excl),
+        i64_val(rw), i64_val(0), i32_val(0), i32_val(204),
+    ], mut mem)?
+    assert expect_errno(r_dup) == WASI_ERRNO_EXIST
+
+    // Write "hello" to out.txt
+    let l1 = write_cstr_bytes(mut mem, 300, "hello")?
+    mem.store_u32(0, 300)?
+    mem.store_u32(4, l1)?
+    let rw1 = w.call("fd_write", [i32_val(fd_out), i32_val(0), i32_val(1), i32_val(220)], mut mem)?
+    assert expect_errno(rw1) == WASI_ERRNO_SUCCESS
+
+    // Reopen with TRUNC clears file, then reopen with APPEND writes at end
+    let r_trunc = w.call("path_open", [
+        i32_val(3), i32_val(0), i32_val(100), i32_val(p_new), i32_val(WASI_OFLAGS_TRUNC.to_u32()),
+        i64_val(rw), i64_val(0), i32_val(WASI_FDFLAGS_APPEND.to_u32()), i32_val(204),
+    ], mut mem)?
+    assert expect_errno(r_trunc) == WASI_ERRNO_SUCCESS
+    let fd_app = mem.load_u32(204)?
+
+    let l2 = write_cstr_bytes(mut mem, 320, "AB")?
+    mem.store_u32(0, 320)?
+    mem.store_u32(4, l2)?
+    assert expect_errno(w.call("fd_write", [i32_val(fd_app), i32_val(0), i32_val(1), i32_val(220)], mut mem)?) == WASI_ERRNO_SUCCESS
+
+    // Seek to 0, write "CD" -> because APPEND is set, still appends at end ("ABCD")
+    assert expect_errno(w.call("fd_seek", [i32_val(fd_app), i64_signed_val(0), i32_val(0), i32_val(224)], mut mem)?) == WASI_ERRNO_SUCCESS
+    let l3 = write_cstr_bytes(mut mem, 340, "CD")?
+    mem.store_u32(0, 340)?
+    mem.store_u32(4, l3)?
+    assert expect_errno(w.call("fd_write", [i32_val(fd_app), i32_val(0), i32_val(1), i32_val(220)], mut mem)?) == WASI_ERRNO_SUCCESS
+
+    let .Some(final_bytes) = w.read_vfs_file("/sandbox/out.txt") else {
+        assert false
+        return ()
+    }
+    assert std.text.from_utf8(final_bytes)? == "ABCD"
+
+    // vfs_snapshot & list_vfs_paths reflect created file
+    let paths = w.list_vfs_paths()
+    assert paths.len() == 3
+    let snap = w.vfs_snapshot()
+    assert snap.len() == 3
+}
+
+test "wasi fd_fdstat_get set_flags set_rights and filestat ops" {
+    let w = WasiState.new(WasiConfig {
+        preopens: ["."]
+        files: [WasiFile { path: "f.bin", data: [1, 2, 3, 4], writable: true }]
+        clock_realtime_ns: 123456789
+    })
+    let mem = LinearMemory.new(1, .Some(1))?
+
+    // fdstat on stdout
+    let r_std = w.call("fd_fdstat_get", [i32_val(1), i32_val(0)], mut mem)?
+    assert expect_errno(r_std) == WASI_ERRNO_SUCCESS
+    assert mem.load_u8(0)? == WASI_FILETYPE_CHARACTER_DEVICE
+    assert mem.load_u16(2)? == 0
+    assert (mem.load_u64(8)? & WASI_RIGHT_FD_WRITE) != 0
+
+    // Open f.bin
+    let pl = write_cstr_bytes(mut mem, 100, "f.bin")?
+    let rop = w.call("path_open", [
+        i32_val(3), i32_val(0), i32_val(100), i32_val(pl), i32_val(0),
+        i64_val(WASI_RIGHTS_ALL_FILE), i64_val(0), i32_val(0), i32_val(200),
+    ], mut mem)?
+    assert expect_errno(rop) == WASI_ERRNO_SUCCESS
+    let fd = mem.load_u32(200)?
+
+    // Set flags APPEND and read back via fd_fdstat_get
+    assert expect_errno(w.call("fd_fdstat_set_flags", [i32_val(fd), i32_val(WASI_FDFLAGS_APPEND.to_u32())], mut mem)?) == WASI_ERRNO_SUCCESS
+    assert expect_errno(w.call("fd_fdstat_get", [i32_val(fd), i32_val(32)], mut mem)?) == WASI_ERRNO_SUCCESS
+    assert mem.load_u8(32)? == WASI_FILETYPE_REGULAR_FILE
+    assert mem.load_u16(34)? == WASI_FDFLAGS_APPEND
+
+    // fd_filestat_get & path_filestat_get
+    assert expect_errno(w.call("fd_filestat_get", [i32_val(fd), i32_val(256)], mut mem)?) == WASI_ERRNO_SUCCESS
+    assert mem.load_u8(256 + 16)? == WASI_FILETYPE_REGULAR_FILE
+    assert mem.load_u64(256 + 32)? == 4
+    assert mem.load_u64(256 + 48)? == 123456789
+
+    // Grow file via fd_filestat_set_size to 8
+    assert expect_errno(w.call("fd_filestat_set_size", [i32_val(fd), i64_val(8)], mut mem)?) == WASI_ERRNO_SUCCESS
+    assert expect_errno(w.call("path_filestat_get", [
+        i32_val(3), i32_val(0), i32_val(100), i32_val(pl), i32_val(320),
+    ], mut mem)?) == WASI_ERRNO_SUCCESS
+    assert mem.load_u64(320 + 32)? == 8
+
+    // Narrow rights works; attempting to widen fails with NOTCAPABLE
+    assert expect_errno(w.call("fd_fdstat_set_rights", [i32_val(fd), i64_val(WASI_RIGHT_FD_READ), i64_val(0)], mut mem)?) == WASI_ERRNO_SUCCESS
+    assert expect_errno(w.call("fd_fdstat_set_rights", [i32_val(fd), i64_val(WASI_RIGHT_FD_READ | WASI_RIGHT_FD_WRITE), i64_val(0)], mut mem)?) == WASI_ERRNO_NOTCAPABLE
+}
+
+test "wasi directory ops create readdir rename unlink rmdir" {
+    let w = WasiState.new(WasiConfig {
+        preopens: ["."]
+        files: [WasiFile { path: "a.txt", data: std.bytes.of_str("alpha"), writable: true }]
+    })
+    let mem = LinearMemory.new(1, .Some(1))?
+
+    // Create directory "sub"
+    let p_sub = write_cstr_bytes(mut mem, 100, "sub")?
+    assert expect_errno(w.call("path_create_directory", [i32_val(3), i32_val(100), i32_val(p_sub)], mut mem)?) == WASI_ERRNO_SUCCESS
+    // Duplicate create -> EXIST
+    assert expect_errno(w.call("path_create_directory", [i32_val(3), i32_val(100), i32_val(p_sub)], mut mem)?) == WASI_ERRNO_EXIST
+
+    // Rename "a.txt" -> "sub/b.txt"
+    let p_a = write_cstr_bytes(mut mem, 120, "a.txt")?
+    let p_b = write_cstr_bytes(mut mem, 140, "sub/b.txt")?
+    assert expect_errno(w.call("path_rename", [
+        i32_val(3), i32_val(120), i32_val(p_a),
+        i32_val(3), i32_val(140), i32_val(p_b),
+    ], mut mem)?) == WASI_ERRNO_SUCCESS
+    assert w.read_vfs_file("a.txt") is .None
+    assert w.read_vfs_file("sub/b.txt") is .Some(_)
+
+    // Create another root file "z.txt" so readdir sees 2 entries ("sub", "z.txt")
+    let p_z = write_cstr_bytes(mut mem, 160, "z.txt")?
+    assert expect_errno(w.call("path_open", [
+        i32_val(3), i32_val(0), i32_val(160), i32_val(p_z), i32_val(WASI_OFLAGS_CREAT.to_u32()),
+        i64_val(WASI_RIGHT_FD_WRITE), i64_val(0), i32_val(0), i32_val(200),
+    ], mut mem)?) == WASI_ERRNO_SUCCESS
+
+    // fd_readdir on fd 3
+    assert expect_errno(w.call("fd_readdir", [
+        i32_val(3), i32_val(512), i32_val(256), i64_val(0), i32_val(204),
+    ], mut mem)?) == WASI_ERRNO_SUCCESS
+    let used = mem.load_u32(204)?
+    // Entry 0: 24 + len("sub") = 27; Entry 1: 24 + len("z.txt") = 29; total = 56
+    assert used == 56
+    assert mem.load_u64(512)? == 1
+    assert mem.load_u32(512 + 16)? == 3
+    assert mem.load_u8(512 + 20)? == WASI_FILETYPE_DIRECTORY
+    assert std.text.from_utf8(mem.read_slice(512 + 24, 3)?)? == "sub"
+
+    let e1 = 512 + 27
+    assert mem.load_u64(e1)? == 2
+    assert mem.load_u32(e1 + 16)? == 5
+    assert mem.load_u8(e1 + 20)? == WASI_FILETYPE_REGULAR_FILE
+    assert std.text.from_utf8(mem.read_slice(e1.to_u32() + 24, 5)?)? == "z.txt"
+
+    // Removing non-empty directory "sub" fails with NOTEMPTY
+    assert expect_errno(w.call("path_remove_directory", [i32_val(3), i32_val(100), i32_val(p_sub)], mut mem)?) == WASI_ERRNO_NOTEMPTY
+
+    // Unlinking directory fails with ISDIR
+    assert expect_errno(w.call("path_unlink_file", [i32_val(3), i32_val(100), i32_val(p_sub)], mut mem)?) == WASI_ERRNO_ISDIR
+
+    // Unlink "sub/b.txt" then remove "sub" succeeds
+    assert expect_errno(w.call("path_unlink_file", [i32_val(3), i32_val(140), i32_val(p_b)], mut mem)?) == WASI_ERRNO_SUCCESS
+    assert expect_errno(w.call("path_remove_directory", [i32_val(3), i32_val(100), i32_val(p_sub)], mut mem)?) == WASI_ERRNO_SUCCESS
+}
+
+test "wasi args_sizes_get args_get environ_sizes_get environ_get" {
+    let w = WasiState.new(WasiConfig {
+        args: ["prog", "--flag", "hello"]
+        env: ["FOO=bar", "NUM=42"]
+    })
+    let mem = LinearMemory.new(1, .Some(1))?
+
+    // args_sizes_get
+    assert expect_errno(w.call("args_sizes_get", [i32_val(0), i32_val(4)], mut mem)?) == WASI_ERRNO_SUCCESS
+    assert mem.load_u32(0)? == 3
+    // "prog\0" (5) + "--flag\0" (7) + "hello\0" (6) = 18
+    assert mem.load_u32(4)? == 18
+
+    // args_get
+    assert expect_errno(w.call("args_get", [i32_val(64), i32_val(128)], mut mem)?) == WASI_ERRNO_SUCCESS
+    let a0 = mem.load_u32(64)?
+    let a1 = mem.load_u32(68)?
+    let a2 = mem.load_u32(72)?
+    assert read_nul_str(mem, a0)? == "prog"
+    assert read_nul_str(mem, a1)? == "--flag"
+    assert read_nul_str(mem, a2)? == "hello"
+
+    // environ_sizes_get
+    assert expect_errno(w.call("environ_sizes_get", [i32_val(16), i32_val(20)], mut mem)?) == WASI_ERRNO_SUCCESS
+    assert mem.load_u32(16)? == 2
+    // "FOO=bar\0" (8) + "NUM=42\0" (7) = 15
+    assert mem.load_u32(20)? == 15
+
+    // environ_get
+    assert expect_errno(w.call("environ_get", [i32_val(256), i32_val(320)], mut mem)?) == WASI_ERRNO_SUCCESS
+    assert read_nul_str(mem, mem.load_u32(256)?)? == "FOO=bar"
+    assert read_nul_str(mem, mem.load_u32(260)?)? == "NUM=42"
+}
+
+test "wasi clock_time_get clock_res_get and deterministic random_get" {
+    let cfg1 = WasiConfig {
+        clock_realtime_ns: 1700000000123456789
+        clock_monotonic_ns: 555000
+        random_seed: 0x1234_5678_9ABC_DEF0
+    }
+    let cfg2 = WasiConfig {
+        clock_realtime_ns: 1700000000123456789
+        clock_monotonic_ns: 555000
+        random_seed: 0x1234_5678_9ABC_DEF0
+    }
+    let cfg3 = WasiConfig { random_seed: 0xDEAD_BEEF_CAFE_BABE }
+
+    let w1 = WasiState.new(cfg1)
+    let w2 = WasiState.new(cfg2)
+    let w3 = WasiState.new(cfg3)
+    let mem = LinearMemory.new(1, .Some(1))?
+
+    // clock_time_get REALTIME & MONOTONIC
+    assert expect_errno(w1.call("clock_time_get", [i32_val(WASI_CLOCK_REALTIME), i64_val(0), i32_val(0)], mut mem)?) == WASI_ERRNO_SUCCESS
+    assert mem.load_u64(0)? == 1700000000123456789
+
+    assert expect_errno(w1.call("clock_time_get", [i32_val(WASI_CLOCK_MONOTONIC), i64_val(0), i32_val(8)], mut mem)?) == WASI_ERRNO_SUCCESS
+    assert mem.load_u64(8)? == 555000
+
+    // Invalid clock ID -> INVAL
+    assert expect_errno(w1.call("clock_time_get", [i32_val(99), i64_val(0), i32_val(16)], mut mem)?) == WASI_ERRNO_INVAL
+    assert expect_errno(w1.call("clock_res_get", [i32_val(99), i32_val(16)], mut mem)?) == WASI_ERRNO_INVAL
+
+    // clock_res_get non-zero
+    assert expect_errno(w1.call("clock_res_get", [i32_val(WASI_CLOCK_MONOTONIC), i32_val(16)], mut mem)?) == WASI_ERRNO_SUCCESS
+    assert mem.load_u64(16)? >= 1
+
+    // random_get deterministic across identical seeds
+    assert expect_errno(w1.call("random_get", [i32_val(100), i32_val(19)], mut mem)?) == WASI_ERRNO_SUCCESS
+    assert expect_errno(w2.call("random_get", [i32_val(200), i32_val(19)], mut mem)?) == WASI_ERRNO_SUCCESS
+    assert expect_errno(w3.call("random_get", [i32_val(300), i32_val(19)], mut mem)?) == WASI_ERRNO_SUCCESS
+
+    let b1 = mem.read_slice(100, 19)?
+    let b2 = mem.read_slice(200, 19)?
+    let b3 = mem.read_slice(300, 19)?
+    assert b1 == b2
+    assert b1 != b3
+}
+
+test "wasi poll_oneoff clock and fd_readwrite events" {
+    let w = WasiState.new(WasiConfig {
+        stdin: std.bytes.of_str("12345")
+        clock_monotonic_ns: 1000
+    })
+    let mem = LinearMemory.new(1, .Some(1))?
+
+    // nsubscriptions == 0 -> INVAL
+    assert expect_errno(w.call("poll_oneoff", [i32_val(0), i32_val(256), i32_val(0), i32_val(512)], mut mem)?) == WASI_ERRNO_INVAL
+
+    // Sub 0 (at 0): CLOCK monotonic relative +2500ns, userdata=0xAA
+    mem.store_u64(0, 0xAA)?
+    mem.store_u8(8, WASI_EVENTTYPE_CLOCK)?
+    mem.store_u32(16, WASI_CLOCK_MONOTONIC)?
+    mem.store_u64(24, 2500)?
+    mem.store_u64(32, 0)?
+    mem.store_u16(40, 0)?
+
+    // Sub 1 (at 48): FD_READ on stdin (fd=0), userdata=0xBB
+    mem.store_u64(48, 0xBB)?
+    mem.store_u8(48 + 8, WASI_EVENTTYPE_FD_READ)?
+    mem.store_u32(48 + 16, 0)?
+
+    // Sub 2 (at 96): FD_WRITE on stdout (fd=1), userdata=0xCC
+    mem.store_u64(96, 0xCC)?
+    mem.store_u8(96 + 8, WASI_EVENTTYPE_FD_WRITE)?
+    mem.store_u32(96 + 16, 1)?
+
+    assert expect_errno(w.call("poll_oneoff", [i32_val(0), i32_val(256), i32_val(3), i32_val(512)], mut mem)?) == WASI_ERRNO_SUCCESS
+    assert mem.load_u32(512)? == 3
+
+    // Event 0: clock
+    assert mem.load_u64(256)? == 0xAA
+    assert mem.load_u16(256 + 8)? == 0
+    assert mem.load_u8(256 + 10)? == WASI_EVENTTYPE_CLOCK
+
+    // Monotonic clock advanced to 1000 + 2500 = 3500
+    assert expect_errno(w.call("clock_time_get", [i32_val(WASI_CLOCK_MONOTONIC), i64_val(0), i32_val(600)], mut mem)?) == WASI_ERRNO_SUCCESS
+    assert mem.load_u64(600)? == 3500
+
+    // Event 1: fd_read on stdin reports 5 available bytes
+    assert mem.load_u64(256 + 32)? == 0xBB
+    assert mem.load_u16(256 + 32 + 8)? == 0
+    assert mem.load_u8(256 + 32 + 10)? == WASI_EVENTTYPE_FD_READ
+    assert mem.load_u64(256 + 32 + 16)? == 5
+
+    // Event 2: fd_write on stdout
+    assert mem.load_u64(256 + 64)? == 0xCC
+    assert mem.load_u16(256 + 64 + 8)? == 0
+    assert mem.load_u8(256 + 64 + 10)? == WASI_EVENTTYPE_FD_WRITE
+    assert mem.load_u64(256 + 64 + 16)? > 0
+}
+
+test "wasi proc_exit sets exit state and fails with proc_exit trap" {
+    let w = WasiState.new(WasiConfig.default())
+    let mem = LinearMemory.new(1, .Some(1))?
+    assert !w.has_exited()
+    assert w.exit_code() == 0
+
+    // sched_yield returns SUCCESS
+    assert expect_errno(w.call("sched_yield", [], mut mem)?) == WASI_ERRNO_SUCCESS
+
+    // proc_exit(42) traps with kind "proc_exit" and message "proc_exit(42)"
+    let trapped = try {
+        let _ = w.call("proc_exit", [i32_val(42)], mut mem)?
+        false
+    } catch {
+        Trap { kind, message } => {
+            assert kind == "proc_exit"
+            assert message == "proc_exit(42)"
+            true
+        }
+    }
+    assert trapped
+    assert w.has_exited()
+    assert w.exit_code() == 42
+}
+
+test "wasi fd_readdir pagination, fd_renumber, fd_allocate, set_times, and dir rename" {
+    let w = WasiState.new(WasiConfig {
+        preopens: ["."]
+        files: [
+            WasiFile { path: "d1/inner.txt", data: std.bytes.of_str("hi"), writable: true }
+            WasiFile { path: "m.txt", data: std.bytes.of_str("mid"), writable: true }
+        ]
+        clock_realtime_ns: 5000
+    })
+    let mem = LinearMemory.new(1, .Some(1))?
+
+    // Paginated fd_readdir with 30-byte buffer: "d1" (26B) + truncated start of "m.txt"
+    assert expect_errno(w.call("fd_readdir", [
+        i32_val(3), i32_val(0), i32_val(30), i64_val(0), i32_val(100),
+    ], mut mem)?) == WASI_ERRNO_SUCCESS
+    assert mem.load_u32(100)? == 30
+    assert mem.load_u64(0)? == 1
+    assert mem.load_u32(16)? == 2
+    assert std.text.from_utf8(mem.read_slice(24, 2)?)? == "d1"
+
+    // Resume with cookie=1 -> gets "m.txt" (24 + 5 = 29 bytes < 30 -> EOF)
+    assert expect_errno(w.call("fd_readdir", [
+        i32_val(3), i32_val(0), i32_val(30), i64_val(1), i32_val(100),
+    ], mut mem)?) == WASI_ERRNO_SUCCESS
+    assert mem.load_u32(100)? == 29
+    assert mem.load_u64(0)? == 2
+    assert std.text.from_utf8(mem.read_slice(24, 5)?)? == "m.txt"
+
+    // Resume with cookie=2 -> 0 bytes
+    assert expect_errno(w.call("fd_readdir", [
+        i32_val(3), i32_val(0), i32_val(30), i64_val(2), i32_val(100),
+    ], mut mem)?) == WASI_ERRNO_SUCCESS
+    assert mem.load_u32(100)? == 0
+
+    // Rename directory "d1" -> "d2" moves nested "d1/inner.txt" -> "d2/inner.txt"
+    let p1 = write_cstr_bytes(mut mem, 200, "d1")?
+    let p2 = write_cstr_bytes(mut mem, 220, "d2")?
+    assert expect_errno(w.call("path_rename", [
+        i32_val(3), i32_val(200), i32_val(p1),
+        i32_val(3), i32_val(220), i32_val(p2),
+    ], mut mem)?) == WASI_ERRNO_SUCCESS
+    assert w.read_vfs_file("d1/inner.txt") is .None
+    let .Some(moved) = w.read_vfs_file("d2/inner.txt") else {
+        assert false
+        return ()
+    }
+    assert std.text.from_utf8(moved)? == "hi"
+
+    // Trailing slash on regular file -> NOTDIR
+    let pm_slash = write_cstr_bytes(mut mem, 240, "m.txt/")?
+    assert expect_errno(w.call("path_open", [
+        i32_val(3), i32_val(0), i32_val(240), i32_val(pm_slash), i32_val(0),
+        i64_val(WASI_RIGHT_FD_READ), i64_val(0), i32_val(0), i32_val(260),
+    ], mut mem)?) == WASI_ERRNO_NOTDIR
+
+    // Open m.txt, test fd_allocate, fd_sync, fd_datasync, fd_advise, set_times, fd_renumber
+    let pm = write_cstr_bytes(mut mem, 240, "m.txt")?
+    assert expect_errno(w.call("path_open", [
+        i32_val(3), i32_val(0), i32_val(240), i32_val(pm), i32_val(0),
+        i64_val(WASI_RIGHTS_ALL_FILE), i64_val(0), i32_val(0), i32_val(260),
+    ], mut mem)?) == WASI_ERRNO_SUCCESS
+    let fd = mem.load_u32(260)?
+
+    assert expect_errno(w.call("fd_allocate", [i32_val(fd), i64_val(4), i64_val(6)], mut mem)?) == WASI_ERRNO_SUCCESS
+    assert expect_errno(w.call("fd_sync", [i32_val(fd)], mut mem)?) == WASI_ERRNO_SUCCESS
+    assert expect_errno(w.call("fd_datasync", [i32_val(fd)], mut mem)?) == WASI_ERRNO_SUCCESS
+    assert expect_errno(w.call("fd_advise", [i32_val(fd), i64_val(0), i64_val(10), i32_val(0)], mut mem)?) == WASI_ERRNO_SUCCESS
+    assert expect_errno(w.call("fd_filestat_set_times", [
+        i32_val(fd), i64_val(777), i64_val(888), i32_val((WASI_FSTFLAGS_ATIM | WASI_FSTFLAGS_MTIM).to_u32()),
+    ], mut mem)?) == WASI_ERRNO_SUCCESS
+
+    // Renumber fd -> 20; old fd becomes BADF, fd 20 reports size=10 and mtim=888
+    assert expect_errno(w.call("fd_renumber", [i32_val(fd), i32_val(20)], mut mem)?) == WASI_ERRNO_SUCCESS
+    assert expect_errno(w.call("fd_filestat_get", [i32_val(fd), i32_val(300)], mut mem)?) == WASI_ERRNO_BADF
+    assert expect_errno(w.call("fd_filestat_get", [i32_val(20), i32_val(300)], mut mem)?) == WASI_ERRNO_SUCCESS
+    assert mem.load_u64(300 + 32)? == 10
+    assert mem.load_u64(300 + 40)? == 777
+    assert mem.load_u64(300 + 48)? == 888
+
+    // ENOSYS stub returns NOSYS
+    assert expect_errno(w.call("sock_shutdown", [i32_val(0), i32_val(0)], mut mem)?) == WASI_ERRNO_NOSYS
+}

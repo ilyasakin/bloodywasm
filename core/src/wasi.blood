@@ -1,0 +1,2328 @@
+namespace bloodywasm
+
+// ============================================================================
+// WASI Preview 1 (`wasi_snapshot_preview1`) Constants
+// ============================================================================
+
+// Errno values (u16 in WASI ABI, returned as i32/u32)
+pub const WASI_ERRNO_SUCCESS: u32 = 0
+pub const WASI_ERRNO_2BIG: u32 = 1
+pub const WASI_ERRNO_ACCES: u32 = 2
+pub const WASI_ERRNO_AGAIN: u32 = 6
+pub const WASI_ERRNO_BADF: u32 = 8
+pub const WASI_ERRNO_EXIST: u32 = 20
+pub const WASI_ERRNO_FAULT: u32 = 21
+pub const WASI_ERRNO_INVAL: u32 = 28
+pub const WASI_ERRNO_IO: u32 = 29
+pub const WASI_ERRNO_ISDIR: u32 = 31
+pub const WASI_ERRNO_LOOP: u32 = 32
+pub const WASI_ERRNO_NAMETOOLONG: u32 = 37
+pub const WASI_ERRNO_NOENT: u32 = 44
+pub const WASI_ERRNO_NOSYS: u32 = 52
+pub const WASI_ERRNO_NOTDIR: u32 = 54
+pub const WASI_ERRNO_NOTEMPTY: u32 = 55
+pub const WASI_ERRNO_NOTSUP: u32 = 58
+pub const WASI_ERRNO_OVERFLOW: u32 = 61
+pub const WASI_ERRNO_PERM: u32 = 63
+pub const WASI_ERRNO_ROFS: u32 = 69
+pub const WASI_ERRNO_SPIPE: u32 = 70
+pub const WASI_ERRNO_NOTCAPABLE: u32 = 76
+
+// Filetypes
+pub const WASI_FILETYPE_UNKNOWN: u8 = 0
+pub const WASI_FILETYPE_BLOCK_DEVICE: u8 = 1
+pub const WASI_FILETYPE_CHARACTER_DEVICE: u8 = 2
+pub const WASI_FILETYPE_DIRECTORY: u8 = 3
+pub const WASI_FILETYPE_REGULAR_FILE: u8 = 4
+pub const WASI_FILETYPE_SOCKET_DGRAM: u8 = 5
+pub const WASI_FILETYPE_SOCKET_STREAM: u8 = 6
+pub const WASI_FILETYPE_SYMBOLIC_LINK: u8 = 7
+
+// Clock IDs
+pub const WASI_CLOCK_REALTIME: u32 = 0
+pub const WASI_CLOCK_MONOTONIC: u32 = 1
+pub const WASI_CLOCK_PROCESS_CPUTIME_ID: u32 = 2
+pub const WASI_CLOCK_THREAD_CPUTIME_ID: u32 = 3
+
+// Whence
+pub const WASI_WHENCE_SET: u8 = 0
+pub const WASI_WHENCE_CUR: u8 = 1
+pub const WASI_WHENCE_END: u8 = 2
+
+// Open flags (oflags)
+pub const WASI_OFLAGS_CREAT: u16 = 1
+pub const WASI_OFLAGS_DIRECTORY: u16 = 2
+pub const WASI_OFLAGS_EXCL: u16 = 4
+pub const WASI_OFLAGS_TRUNC: u16 = 8
+
+// File descriptor flags (fdflags)
+pub const WASI_FDFLAGS_APPEND: u16 = 1
+pub const WASI_FDFLAGS_DSYNC: u16 = 2
+pub const WASI_FDFLAGS_NONBLOCK: u16 = 4
+pub const WASI_FDFLAGS_RSYNC: u16 = 8
+pub const WASI_FDFLAGS_SYNC: u16 = 16
+
+// Preopen types
+pub const WASI_PREOPENTYPE_DIR: u8 = 0
+
+// Event types for poll_oneoff
+pub const WASI_EVENTTYPE_CLOCK: u8 = 0
+pub const WASI_EVENTTYPE_FD_READ: u8 = 1
+pub const WASI_EVENTTYPE_FD_WRITE: u8 = 2
+
+// Subclock flags
+pub const WASI_SUBCLOCKFLAGS_ABSTIME: u16 = 1
+
+// Filestat timestamp flags (fstflags)
+pub const WASI_FSTFLAGS_ATIM: u16 = 1
+pub const WASI_FSTFLAGS_ATIM_NOW: u16 = 2
+pub const WASI_FSTFLAGS_MTIM: u16 = 4
+pub const WASI_FSTFLAGS_MTIM_NOW: u16 = 8
+
+// Rights bitmasks (u64)
+pub const WASI_RIGHT_FD_DATASYNC: u64 = 1 << 0
+pub const WASI_RIGHT_FD_READ: u64 = 1 << 1
+pub const WASI_RIGHT_FD_SEEK: u64 = 1 << 2
+pub const WASI_RIGHT_FD_FDSTAT_SET_FLAGS: u64 = 1 << 3
+pub const WASI_RIGHT_FD_SYNC: u64 = 1 << 4
+pub const WASI_RIGHT_FD_TELL: u64 = 1 << 5
+pub const WASI_RIGHT_FD_WRITE: u64 = 1 << 6
+pub const WASI_RIGHT_FD_ADVISE: u64 = 1 << 7
+pub const WASI_RIGHT_FD_ALLOCATE: u64 = 1 << 8
+pub const WASI_RIGHT_PATH_CREATE_DIRECTORY: u64 = 1 << 9
+pub const WASI_RIGHT_PATH_CREATE_FILE: u64 = 1 << 10
+pub const WASI_RIGHT_PATH_LINK_SOURCE: u64 = 1 << 11
+pub const WASI_RIGHT_PATH_LINK_TARGET: u64 = 1 << 12
+pub const WASI_RIGHT_PATH_OPEN: u64 = 1 << 13
+pub const WASI_RIGHT_FD_READDIR: u64 = 1 << 14
+pub const WASI_RIGHT_PATH_READLINK: u64 = 1 << 15
+pub const WASI_RIGHT_PATH_RENAME_SOURCE: u64 = 1 << 16
+pub const WASI_RIGHT_PATH_RENAME_TARGET: u64 = 1 << 17
+pub const WASI_RIGHT_PATH_FILESTAT_GET: u64 = 1 << 18
+pub const WASI_RIGHT_PATH_FILESTAT_SET_SIZE: u64 = 1 << 19
+pub const WASI_RIGHT_PATH_FILESTAT_SET_TIMES: u64 = 1 << 20
+pub const WASI_RIGHT_FD_FILESTAT_GET: u64 = 1 << 21
+pub const WASI_RIGHT_FD_FILESTAT_SET_SIZE: u64 = 1 << 22
+pub const WASI_RIGHT_FD_FILESTAT_SET_TIMES: u64 = 1 << 23
+pub const WASI_RIGHT_PATH_SYMLINK: u64 = 1 << 24
+pub const WASI_RIGHT_PATH_REMOVE_DIRECTORY: u64 = 1 << 25
+pub const WASI_RIGHT_PATH_UNLINK_FILE: u64 = 1 << 26
+pub const WASI_RIGHT_POLL_FD_READWRITE: u64 = 1 << 27
+pub const WASI_RIGHT_SOCK_SHUTDOWN: u64 = 1 << 28
+pub const WASI_RIGHT_SOCK_ACCEPT: u64 = 1 << 29
+
+pub const WASI_RIGHTS_STDIN: u64 =
+    WASI_RIGHT_FD_READ | WASI_RIGHT_FD_FDSTAT_SET_FLAGS | WASI_RIGHT_FD_FILESTAT_GET | WASI_RIGHT_POLL_FD_READWRITE
+
+pub const WASI_RIGHTS_STDOUT: u64 =
+    WASI_RIGHT_FD_WRITE | WASI_RIGHT_FD_FDSTAT_SET_FLAGS | WASI_RIGHT_FD_FILESTAT_GET | WASI_RIGHT_POLL_FD_READWRITE
+
+pub const WASI_RIGHTS_ALL_FILE: u64 =
+    WASI_RIGHT_FD_DATASYNC
+    | WASI_RIGHT_FD_READ
+    | WASI_RIGHT_FD_SEEK
+    | WASI_RIGHT_FD_FDSTAT_SET_FLAGS
+    | WASI_RIGHT_FD_SYNC
+    | WASI_RIGHT_FD_TELL
+    | WASI_RIGHT_FD_WRITE
+    | WASI_RIGHT_FD_ADVISE
+    | WASI_RIGHT_FD_ALLOCATE
+    | WASI_RIGHT_FD_FILESTAT_GET
+    | WASI_RIGHT_FD_FILESTAT_SET_SIZE
+    | WASI_RIGHT_FD_FILESTAT_SET_TIMES
+    | WASI_RIGHT_POLL_FD_READWRITE
+
+pub const WASI_RIGHTS_ALL_DIR: u64 =
+    WASI_RIGHT_FD_FDSTAT_SET_FLAGS
+    | WASI_RIGHT_FD_SYNC
+    | WASI_RIGHT_FD_ADVISE
+    | WASI_RIGHT_PATH_CREATE_DIRECTORY
+    | WASI_RIGHT_PATH_CREATE_FILE
+    | WASI_RIGHT_PATH_LINK_SOURCE
+    | WASI_RIGHT_PATH_LINK_TARGET
+    | WASI_RIGHT_PATH_OPEN
+    | WASI_RIGHT_FD_READDIR
+    | WASI_RIGHT_PATH_READLINK
+    | WASI_RIGHT_PATH_RENAME_SOURCE
+    | WASI_RIGHT_PATH_RENAME_TARGET
+    | WASI_RIGHT_PATH_FILESTAT_GET
+    | WASI_RIGHT_PATH_FILESTAT_SET_SIZE
+    | WASI_RIGHT_PATH_FILESTAT_SET_TIMES
+    | WASI_RIGHT_FD_FILESTAT_GET
+    | WASI_RIGHT_FD_FILESTAT_SET_TIMES
+    | WASI_RIGHT_PATH_SYMLINK
+    | WASI_RIGHT_PATH_REMOVE_DIRECTORY
+    | WASI_RIGHT_PATH_UNLINK_FILE
+    | WASI_RIGHT_POLL_FD_READWRITE
+
+// ============================================================================
+// Public Configuration & State Types
+// ============================================================================
+
+pub struct WasiFile {
+    pub path: str
+    pub data: Vec<u8>
+    pub writable: bool = true
+}
+
+pub struct WasiConfig {
+    pub args: Vec<str> = []
+    pub env: Vec<str> = []
+    pub stdin: Vec<u8> = []
+    pub preopens: Vec<str> = []
+    pub files: Vec<WasiFile> = []
+    pub clock_realtime_ns: u64 = 1700000000000000000
+    pub clock_monotonic_ns: u64 = 1000000
+    pub random_seed: u64 = 0x9E37_79B9_7F4A_7C15
+}
+
+pub fn WasiConfig.default() -> WasiConfig {
+    WasiConfig {}
+}
+
+priv enum FdKind {
+    Stdin
+    Stdout
+    Stderr
+    PreopenDir { guest_name: str, vfs_path: str }
+    Dir { vfs_path: str }
+    File { vfs_path: str, offset: u64 }
+}
+
+priv struct FdEntry {
+    kind: FdKind
+    fdflags: u16
+    rights_base: u64
+    rights_inheriting: u64
+}
+
+priv struct VfsFileEntry {
+    data: Vec<u8>
+    writable: bool
+    ino: u64
+    atim: u64
+    mtim: u64
+    ctim: u64
+}
+
+@derive(Copy)
+priv struct VfsDirEntry {
+    ino: u64
+    atim: u64
+    mtim: u64
+    ctim: u64
+}
+
+priv struct DirChild {
+    name: str
+    ino: u64
+    filetype: u8
+}
+
+pub struct WasiState {
+    priv args: Vec<str>
+    priv env: Vec<str>
+    priv stdin: Vec<u8>
+    priv stdin_pos: u64
+    priv stdout: Vec<u8>
+    priv stderr: Vec<u8>
+    priv fds: Map<u32, FdEntry>
+    priv next_fd: u32
+    priv vfs_files: Map<str, VfsFileEntry>
+    priv vfs_dirs: Map<str, VfsDirEntry>
+    priv next_ino: u64
+    priv clock_realtime_ns: u64
+    priv clock_monotonic_ns: u64
+    priv prng_state: u64
+    priv exited: bool
+    priv exit_code: u32
+}
+
+// ============================================================================
+// Construction & Accessors
+// ============================================================================
+
+pub fn WasiState.new(cfg: WasiConfig) -> WasiState {
+    let fds: Map<u32, FdEntry> = Map.new()
+    fds.insert(0, FdEntry {
+        kind: FdKind.Stdin
+        fdflags: 0
+        rights_base: WASI_RIGHTS_STDIN
+        rights_inheriting: 0
+    })
+    fds.insert(1, FdEntry {
+        kind: FdKind.Stdout
+        fdflags: 0
+        rights_base: WASI_RIGHTS_STDOUT
+        rights_inheriting: 0
+    })
+    fds.insert(2, FdEntry {
+        kind: FdKind.Stderr
+        fdflags: 0
+        rights_base: WASI_RIGHTS_STDOUT
+        rights_inheriting: 0
+    })
+
+    let vfs_dirs: Map<str, VfsDirEntry> = Map.new()
+    let vfs_files: Map<str, VfsFileEntry> = Map.new()
+    let rt = cfg.clock_realtime_ns
+    let next_ino: u64 = 10
+
+    // Always ensure virtual root directory "" exists
+    vfs_dirs.insert("", VfsDirEntry { ino: 1, atim: rt, mtim: rt, ctim: rt })
+
+    let next_fd: u32 = 3
+    for pre in cfg.preopens {
+        let base = normalize_config_path(pre)
+        ensure_dir_chain(mut vfs_dirs, base, mut next_ino, rt)
+        fds.insert(next_fd, FdEntry {
+            kind: FdKind.PreopenDir { guest_name: pre.clone(), vfs_path: base }
+            fdflags: 0
+            rights_base: WASI_RIGHTS_ALL_DIR
+            rights_inheriting: WASI_RIGHTS_ALL_FILE | WASI_RIGHTS_ALL_DIR
+        })
+        next_fd += 1
+    }
+
+    for f in cfg.files {
+        let norm = normalize_config_path(f.path)
+        if !norm.is_empty() {
+            let parent = parent_vfs_path(norm)
+            ensure_dir_chain(mut vfs_dirs, parent, mut next_ino, rt)
+            let ino = next_ino
+            next_ino += 1
+            vfs_files.insert(norm, VfsFileEntry {
+                data: f.data.clone()
+                writable: f.writable
+                ino
+                atim: rt
+                mtim: rt
+                ctim: rt
+            })
+        }
+    }
+
+    let seed = if cfg.random_seed == 0 { 0x9E37_79B9_7F4A_7C15 } else { cfg.random_seed }
+    WasiState {
+        args: cfg.args.clone()
+        env: cfg.env.clone()
+        stdin: cfg.stdin.clone()
+        stdin_pos: 0
+        stdout: []
+        stderr: []
+        fds
+        next_fd
+        vfs_files
+        vfs_dirs
+        next_ino
+        clock_realtime_ns: cfg.clock_realtime_ns
+        clock_monotonic_ns: cfg.clock_monotonic_ns
+        prng_state: seed
+        exited: false
+        exit_code: 0
+    }
+}
+
+pub fn WasiState.stdout_bytes(w: WasiState) -> Vec<u8> {
+    w.stdout.clone()
+}
+
+pub fn WasiState.stderr_bytes(w: WasiState) -> Vec<u8> {
+    w.stderr.clone()
+}
+
+pub fn WasiState.has_exited(w: WasiState) -> bool {
+    w.exited
+}
+
+pub fn WasiState.exit_code(w: WasiState) -> u32 {
+    w.exit_code
+}
+
+pub fn WasiState.read_vfs_file(w: WasiState, path: str) -> Option<Vec<u8>> {
+    let norm = normalize_config_path(path)
+    if w.vfs_files.get_view(norm) is .Some(entry) {
+        return .Some(entry.data.clone())
+    }
+    .None
+}
+
+pub fn WasiState.list_vfs_paths(w: WasiState) -> Vec<str> {
+    let paths: Vec<str> = []
+    for k in w.vfs_files.keys_view() {
+        paths.push(k.clone())
+    }
+    paths.sort()
+    paths
+}
+
+pub fn WasiState.vfs_snapshot(w: WasiState) -> Vec<WasiFile> {
+    let paths = w.list_vfs_paths()
+    let out: Vec<WasiFile> = []
+    for p in paths {
+        if w.vfs_files.get_view(p) is .Some(entry) {
+            out.push(WasiFile {
+                path: p.clone()
+                data: entry.data.clone()
+                writable: entry.writable
+            })
+        }
+    }
+    out
+}
+
+// ============================================================================
+// Import Signature Table (`wasi_snapshot_preview1`)
+// ============================================================================
+
+pub fn wasi_import_sig(name: str) -> Option<FuncType> {
+    if name == "args_get" || name == "args_sizes_get" || name == "environ_get" || name == "environ_sizes_get" {
+        return .Some(FuncType { params: [.I32, .I32], results: [.I32] })
+    }
+    if name == "clock_res_get" {
+        return .Some(FuncType { params: [.I32, .I32], results: [.I32] })
+    }
+    if name == "clock_time_get" {
+        return .Some(FuncType { params: [.I32, .I64, .I32], results: [.I32] })
+    }
+    if name == "fd_advise" {
+        return .Some(FuncType { params: [.I32, .I64, .I64, .I32], results: [.I32] })
+    }
+    if name == "fd_allocate" {
+        return .Some(FuncType { params: [.I32, .I64, .I64], results: [.I32] })
+    }
+    if name == "fd_close" || name == "fd_datasync" || name == "fd_sync" {
+        return .Some(FuncType { params: [.I32], results: [.I32] })
+    }
+    if name == "fd_fdstat_get" || name == "fd_fdstat_set_flags" || name == "fd_filestat_get"
+        || name == "fd_prestat_get" || name == "fd_renumber" || name == "fd_tell"
+        || name == "random_get" || name == "sock_shutdown" {
+        return .Some(FuncType { params: [.I32, .I32], results: [.I32] })
+    }
+    if name == "fd_fdstat_set_rights" {
+        return .Some(FuncType { params: [.I32, .I64, .I64], results: [.I32] })
+    }
+    if name == "fd_filestat_set_size" {
+        return .Some(FuncType { params: [.I32, .I64], results: [.I32] })
+    }
+    if name == "fd_filestat_set_times" {
+        return .Some(FuncType { params: [.I32, .I64, .I64, .I32], results: [.I32] })
+    }
+    if name == "fd_pread" || name == "fd_pwrite" || name == "fd_readdir" {
+        return .Some(FuncType { params: [.I32, .I32, .I32, .I64, .I32], results: [.I32] })
+    }
+    if name == "fd_prestat_dir_name" || name == "path_create_directory"
+        || name == "path_remove_directory" || name == "path_unlink_file" || name == "sock_accept" {
+        return .Some(FuncType { params: [.I32, .I32, .I32], results: [.I32] })
+    }
+    if name == "fd_read" || name == "fd_write" || name == "poll_oneoff" {
+        return .Some(FuncType { params: [.I32, .I32, .I32, .I32], results: [.I32] })
+    }
+    if name == "fd_seek" {
+        return .Some(FuncType { params: [.I32, .I64, .I32, .I32], results: [.I32] })
+    }
+    if name == "path_filestat_get" || name == "path_symlink" || name == "sock_send" {
+        return .Some(FuncType { params: [.I32, .I32, .I32, .I32, .I32], results: [.I32] })
+    }
+    if name == "path_filestat_set_times" {
+        return .Some(FuncType { params: [.I32, .I32, .I32, .I32, .I64, .I64, .I32], results: [.I32] })
+    }
+    if name == "path_link" {
+        return .Some(FuncType { params: [.I32, .I32, .I32, .I32, .I32, .I32, .I32], results: [.I32] })
+    }
+    if name == "path_open" {
+        return .Some(FuncType { params: [.I32, .I32, .I32, .I32, .I32, .I64, .I64, .I32, .I32], results: [.I32] })
+    }
+    if name == "path_readlink" || name == "path_rename" || name == "sock_recv" {
+        return .Some(FuncType { params: [.I32, .I32, .I32, .I32, .I32, .I32], results: [.I32] })
+    }
+    if name == "proc_exit" {
+        return .Some(FuncType { params: [.I32], results: [] })
+    }
+    if name == "proc_raise" {
+        return .Some(FuncType { params: [.I32], results: [.I32] })
+    }
+    if name == "sched_yield" {
+        return .Some(FuncType { params: [], results: [.I32] })
+    }
+    .None
+}
+
+// ============================================================================
+// Main Dispatch (`WasiState.call`)
+// ============================================================================
+
+pub fn WasiState.call(
+    mut w: WasiState,
+    name: str,
+    args: Vec<Val>,
+    mut mem: LinearMemory,
+) -> Vec<Val> fails { Trap } {
+    if name == "proc_exit" {
+        let code = arg_u32(args, 0)?
+        w.exited = true
+        w.exit_code = code
+        fail Trap { kind: "proc_exit", message: "proc_exit(${std.text.show(code)})" }
+    }
+    if name == "fd_write" {
+        let errno = w.sys_fd_write(arg_u32(args, 0)?, arg_u32(args, 1)?, arg_u32(args, 2)?, arg_u32(args, 3)?, mut mem)?
+        return ret_errno(errno)
+    }
+    if name == "fd_read" {
+        let errno = w.sys_fd_read(arg_u32(args, 0)?, arg_u32(args, 1)?, arg_u32(args, 2)?, arg_u32(args, 3)?, mut mem)?
+        return ret_errno(errno)
+    }
+    if name == "fd_pread" {
+        let errno = w.sys_fd_pread(
+            arg_u32(args, 0)?,
+            arg_u32(args, 1)?,
+            arg_u32(args, 2)?,
+            arg_u64(args, 3)?,
+            arg_u32(args, 4)?,
+            mut mem,
+        )?
+        return ret_errno(errno)
+    }
+    if name == "fd_pwrite" {
+        let errno = w.sys_fd_pwrite(
+            arg_u32(args, 0)?,
+            arg_u32(args, 1)?,
+            arg_u32(args, 2)?,
+            arg_u64(args, 3)?,
+            arg_u32(args, 4)?,
+            mut mem,
+        )?
+        return ret_errno(errno)
+    }
+    if name == "fd_prestat_get" {
+        let errno = w.sys_fd_prestat_get(arg_u32(args, 0)?, arg_u32(args, 1)?, mut mem)?
+        return ret_errno(errno)
+    }
+    if name == "fd_prestat_dir_name" {
+        let errno = w.sys_fd_prestat_dir_name(arg_u32(args, 0)?, arg_u32(args, 1)?, arg_u32(args, 2)?, mut mem)?
+        return ret_errno(errno)
+    }
+    if name == "path_open" {
+        let errno = w.sys_path_open(
+            arg_u32(args, 0)?,
+            arg_u32(args, 1)?,
+            arg_u32(args, 2)?,
+            arg_u32(args, 3)?,
+            arg_u32(args, 4)?,
+            arg_u64(args, 5)?,
+            arg_u64(args, 6)?,
+            arg_u32(args, 7)?,
+            arg_u32(args, 8)?,
+            mut mem,
+        )?
+        return ret_errno(errno)
+    }
+    if name == "fd_close" {
+        return ret_errno(w.sys_fd_close(arg_u32(args, 0)?))
+    }
+    if name == "fd_seek" {
+        let errno = w.sys_fd_seek(arg_u32(args, 0)?, arg_i64(args, 1)?, arg_u32(args, 2)?, arg_u32(args, 3)?, mut mem)?
+        return ret_errno(errno)
+    }
+    if name == "fd_tell" {
+        let errno = w.sys_fd_tell(arg_u32(args, 0)?, arg_u32(args, 1)?, mut mem)?
+        return ret_errno(errno)
+    }
+    if name == "fd_fdstat_get" {
+        let errno = w.sys_fd_fdstat_get(arg_u32(args, 0)?, arg_u32(args, 1)?, mut mem)?
+        return ret_errno(errno)
+    }
+    if name == "fd_fdstat_set_flags" {
+        return ret_errno(w.sys_fd_fdstat_set_flags(arg_u32(args, 0)?, arg_u32(args, 1)?))
+    }
+    if name == "fd_fdstat_set_rights" {
+        return ret_errno(w.sys_fd_fdstat_set_rights(arg_u32(args, 0)?, arg_u64(args, 1)?, arg_u64(args, 2)?))
+    }
+    if name == "fd_filestat_get" {
+        let errno = w.sys_fd_filestat_get(arg_u32(args, 0)?, arg_u32(args, 1)?, mut mem)?
+        return ret_errno(errno)
+    }
+    if name == "fd_filestat_set_size" {
+        return ret_errno(w.sys_fd_filestat_set_size(arg_u32(args, 0)?, arg_u64(args, 1)?))
+    }
+    if name == "fd_filestat_set_times" {
+        return ret_errno(w.sys_fd_filestat_set_times(
+            arg_u32(args, 0)?,
+            arg_u64(args, 1)?,
+            arg_u64(args, 2)?,
+            arg_u32(args, 3)?,
+        ))
+    }
+    if name == "fd_readdir" {
+        let errno = w.sys_fd_readdir(
+            arg_u32(args, 0)?,
+            arg_u32(args, 1)?,
+            arg_u32(args, 2)?,
+            arg_u64(args, 3)?,
+            arg_u32(args, 4)?,
+            mut mem,
+        )?
+        return ret_errno(errno)
+    }
+    if name == "fd_renumber" {
+        return ret_errno(w.sys_fd_renumber(arg_u32(args, 0)?, arg_u32(args, 1)?))
+    }
+    if name == "fd_sync" || name == "fd_datasync" {
+        return ret_errno(w.sys_fd_sync(arg_u32(args, 0)?))
+    }
+    if name == "fd_advise" {
+        let fd = arg_u32(args, 0)?
+        if !w.fds.contains(fd) { return ret_errno(WASI_ERRNO_BADF) }
+        return ret_errno(WASI_ERRNO_SUCCESS)
+    }
+    if name == "fd_allocate" {
+        return ret_errno(w.sys_fd_allocate(arg_u32(args, 0)?, arg_u64(args, 1)?, arg_u64(args, 2)?))
+    }
+    if name == "path_filestat_get" {
+        let errno = w.sys_path_filestat_get(
+            arg_u32(args, 0)?,
+            arg_u32(args, 1)?,
+            arg_u32(args, 2)?,
+            arg_u32(args, 3)?,
+            arg_u32(args, 4)?,
+            mut mem,
+        )?
+        return ret_errno(errno)
+    }
+    if name == "path_filestat_set_times" {
+        let errno = w.sys_path_filestat_set_times(
+            arg_u32(args, 0)?,
+            arg_u32(args, 1)?,
+            arg_u32(args, 2)?,
+            arg_u32(args, 3)?,
+            arg_u64(args, 4)?,
+            arg_u64(args, 5)?,
+            arg_u32(args, 6)?,
+            mem,
+        )?
+        return ret_errno(errno)
+    }
+    if name == "path_create_directory" {
+        let errno = w.sys_path_create_directory(arg_u32(args, 0)?, arg_u32(args, 1)?, arg_u32(args, 2)?, mem)?
+        return ret_errno(errno)
+    }
+    if name == "path_unlink_file" {
+        let errno = w.sys_path_unlink_file(arg_u32(args, 0)?, arg_u32(args, 1)?, arg_u32(args, 2)?, mem)?
+        return ret_errno(errno)
+    }
+    if name == "path_remove_directory" {
+        let errno = w.sys_path_remove_directory(arg_u32(args, 0)?, arg_u32(args, 1)?, arg_u32(args, 2)?, mem)?
+        return ret_errno(errno)
+    }
+    if name == "path_rename" {
+        let errno = w.sys_path_rename(
+            arg_u32(args, 0)?,
+            arg_u32(args, 1)?,
+            arg_u32(args, 2)?,
+            arg_u32(args, 3)?,
+            arg_u32(args, 4)?,
+            arg_u32(args, 5)?,
+            mem,
+        )?
+        return ret_errno(errno)
+    }
+    if name == "args_sizes_get" {
+        let errno = w.sys_str_list_sizes_get(w.args, arg_u32(args, 0)?, arg_u32(args, 1)?, mut mem)?
+        return ret_errno(errno)
+    }
+    if name == "args_get" {
+        let errno = w.sys_str_list_get(w.args, arg_u32(args, 0)?, arg_u32(args, 1)?, mut mem)?
+        return ret_errno(errno)
+    }
+    if name == "environ_sizes_get" {
+        let errno = w.sys_str_list_sizes_get(w.env, arg_u32(args, 0)?, arg_u32(args, 1)?, mut mem)?
+        return ret_errno(errno)
+    }
+    if name == "environ_get" {
+        let errno = w.sys_str_list_get(w.env, arg_u32(args, 0)?, arg_u32(args, 1)?, mut mem)?
+        return ret_errno(errno)
+    }
+    if name == "clock_time_get" {
+        let errno = w.sys_clock_time_get(arg_u32(args, 0)?, arg_u64(args, 1)?, arg_u32(args, 2)?, mut mem)?
+        return ret_errno(errno)
+    }
+    if name == "clock_res_get" {
+        let errno = w.sys_clock_res_get(arg_u32(args, 0)?, arg_u32(args, 1)?, mut mem)?
+        return ret_errno(errno)
+    }
+    if name == "random_get" {
+        let errno = w.sys_random_get(arg_u32(args, 0)?, arg_u32(args, 1)?, mut mem)?
+        return ret_errno(errno)
+    }
+    if name == "poll_oneoff" {
+        let errno = w.sys_poll_oneoff(arg_u32(args, 0)?, arg_u32(args, 1)?, arg_u32(args, 2)?, arg_u32(args, 3)?, mut mem)?
+        return ret_errno(errno)
+    }
+    if name == "sched_yield" {
+        return ret_errno(WASI_ERRNO_SUCCESS)
+    }
+    if name == "path_link" || name == "path_symlink" || name == "path_readlink"
+        || name == "proc_raise" || name == "sock_accept" || name == "sock_recv"
+        || name == "sock_send" || name == "sock_shutdown" {
+        return ret_errno(WASI_ERRNO_NOSYS)
+    }
+    fail Trap { kind: "unknown_import", message: "unknown wasi_snapshot_preview1 function: $name" }
+}
+
+// ============================================================================
+// Syscall Implementations: I/O (fd_write, fd_read, fd_pread, fd_pwrite)
+// ============================================================================
+
+priv fn WasiState.sys_fd_write(
+    mut w: WasiState,
+    fd: u32,
+    iovs_ptr: u32,
+    iovs_len: u32,
+    nwritten_ptr: u32,
+    mut mem: LinearMemory,
+) -> u32 fails { Trap } {
+    let .Some(entry) = w.fds.remove(fd) else {
+        return WASI_ERRNO_BADF
+    }
+    if (entry.rights_base & WASI_RIGHT_FD_WRITE) == 0 {
+        w.fds.insert(fd, move entry)
+        return WASI_ERRNO_BADF
+    }
+    match entry.kind {
+        FdKind.Stdout => {
+            let chunk = gather_iovecs(mem, iovs_ptr, iovs_len)?
+            let n = chunk.len()
+            for b in chunk {
+                w.stdout.push(b)
+            }
+            w.fds.insert(fd, move entry)
+            mem.store_u32(nwritten_ptr.to_u64(), n.to_u32())?
+            WASI_ERRNO_SUCCESS
+        }
+        FdKind.Stderr => {
+            let chunk = gather_iovecs(mem, iovs_ptr, iovs_len)?
+            let n = chunk.len()
+            for b in chunk {
+                w.stderr.push(b)
+            }
+            w.fds.insert(fd, move entry)
+            mem.store_u32(nwritten_ptr.to_u64(), n.to_u32())?
+            WASI_ERRNO_SUCCESS
+        }
+        FdKind.File { vfs_path, offset } => {
+            let path = vfs_path.clone()
+            let cur_off = offset
+            let is_append = (entry.fdflags & WASI_FDFLAGS_APPEND) != 0
+            let .Some(file) = w.vfs_files.remove(path) else {
+                w.fds.insert(fd, move entry)
+                return WASI_ERRNO_IO
+            }
+            if !file.writable {
+                w.vfs_files.insert(path, move file)
+                w.fds.insert(fd, move entry)
+                return WASI_ERRNO_ACCES
+            }
+            let chunk = gather_iovecs(mem, iovs_ptr, iovs_len)?
+            let write_off = if is_append { file.data.len() } else { cur_off }
+            write_bytes_at(mut file.data, write_off, chunk)
+            let new_off = write_off + chunk.len()
+            file.mtim = w.clock_realtime_ns
+            file.ctim = w.clock_realtime_ns
+            w.vfs_files.insert(path.clone(), move file)
+            w.fds.insert(fd, FdEntry {
+                kind: FdKind.File { vfs_path: path, offset: new_off }
+                fdflags: entry.fdflags
+                rights_base: entry.rights_base
+                rights_inheriting: entry.rights_inheriting
+            })
+            mem.store_u32(nwritten_ptr.to_u64(), chunk.len().to_u32())?
+            WASI_ERRNO_SUCCESS
+        }
+        FdKind.PreopenDir { .. } | FdKind.Dir { .. } => {
+            w.fds.insert(fd, move entry)
+            WASI_ERRNO_ISDIR
+        }
+        FdKind.Stdin => {
+            w.fds.insert(fd, move entry)
+            WASI_ERRNO_BADF
+        }
+    }
+}
+
+priv fn WasiState.sys_fd_read(
+    mut w: WasiState,
+    fd: u32,
+    iovs_ptr: u32,
+    iovs_len: u32,
+    nread_ptr: u32,
+    mut mem: LinearMemory,
+) -> u32 fails { Trap } {
+    let .Some(entry) = w.fds.remove(fd) else {
+        return WASI_ERRNO_BADF
+    }
+    if (entry.rights_base & WASI_RIGHT_FD_READ) == 0 {
+        w.fds.insert(fd, move entry)
+        return WASI_ERRNO_BADF
+    }
+    match entry.kind {
+        FdKind.Stdin => {
+            let n = scatter_iovecs(mut mem, iovs_ptr, iovs_len, w.stdin, w.stdin_pos)?
+            w.stdin_pos += n
+            w.fds.insert(fd, move entry)
+            mem.store_u32(nread_ptr.to_u64(), n.to_u32())?
+            WASI_ERRNO_SUCCESS
+        }
+        FdKind.File { vfs_path, offset } => {
+            let path = vfs_path.clone()
+            let cur_off = offset
+            let .Some(file) = w.vfs_files.remove(path) else {
+                w.fds.insert(fd, move entry)
+                return WASI_ERRNO_IO
+            }
+            let n = scatter_iovecs(mut mem, iovs_ptr, iovs_len, file.data, cur_off)?
+            file.atim = w.clock_realtime_ns
+            w.vfs_files.insert(path.clone(), move file)
+            w.fds.insert(fd, FdEntry {
+                kind: FdKind.File { vfs_path: path, offset: cur_off + n }
+                fdflags: entry.fdflags
+                rights_base: entry.rights_base
+                rights_inheriting: entry.rights_inheriting
+            })
+            mem.store_u32(nread_ptr.to_u64(), n.to_u32())?
+            WASI_ERRNO_SUCCESS
+        }
+        FdKind.PreopenDir { .. } | FdKind.Dir { .. } => {
+            w.fds.insert(fd, move entry)
+            WASI_ERRNO_ISDIR
+        }
+        FdKind.Stdout | FdKind.Stderr => {
+            w.fds.insert(fd, move entry)
+            WASI_ERRNO_BADF
+        }
+    }
+}
+
+priv fn WasiState.sys_fd_pread(
+    mut w: WasiState,
+    fd: u32,
+    iovs_ptr: u32,
+    iovs_len: u32,
+    offset: u64,
+    nread_ptr: u32,
+    mut mem: LinearMemory,
+) -> u32 fails { Trap } {
+    let .Some(entry) = w.fds.remove(fd) else {
+        return WASI_ERRNO_BADF
+    }
+    if (entry.rights_base & (WASI_RIGHT_FD_READ | WASI_RIGHT_FD_SEEK)) != (WASI_RIGHT_FD_READ | WASI_RIGHT_FD_SEEK) {
+        w.fds.insert(fd, move entry)
+        return WASI_ERRNO_SPIPE
+    }
+    match entry.kind {
+        FdKind.File { vfs_path, .. } => {
+            let path = vfs_path.clone()
+            let .Some(file) = w.vfs_files.remove(path) else {
+                w.fds.insert(fd, move entry)
+                return WASI_ERRNO_IO
+            }
+            let n = scatter_iovecs(mut mem, iovs_ptr, iovs_len, file.data, offset)?
+            file.atim = w.clock_realtime_ns
+            w.vfs_files.insert(path, move file)
+            w.fds.insert(fd, move entry)
+            mem.store_u32(nread_ptr.to_u64(), n.to_u32())?
+            WASI_ERRNO_SUCCESS
+        }
+        FdKind.PreopenDir { .. } | FdKind.Dir { .. } => {
+            w.fds.insert(fd, move entry)
+            WASI_ERRNO_ISDIR
+        }
+        FdKind.Stdin | FdKind.Stdout | FdKind.Stderr => {
+            w.fds.insert(fd, move entry)
+            WASI_ERRNO_SPIPE
+        }
+    }
+}
+
+priv fn WasiState.sys_fd_pwrite(
+    mut w: WasiState,
+    fd: u32,
+    iovs_ptr: u32,
+    iovs_len: u32,
+    offset: u64,
+    nwritten_ptr: u32,
+    mut mem: LinearMemory,
+) -> u32 fails { Trap } {
+    let .Some(entry) = w.fds.remove(fd) else {
+        return WASI_ERRNO_BADF
+    }
+    if (entry.rights_base & (WASI_RIGHT_FD_WRITE | WASI_RIGHT_FD_SEEK)) != (WASI_RIGHT_FD_WRITE | WASI_RIGHT_FD_SEEK) {
+        w.fds.insert(fd, move entry)
+        return WASI_ERRNO_SPIPE
+    }
+    match entry.kind {
+        FdKind.File { vfs_path, .. } => {
+            let path = vfs_path.clone()
+            let .Some(file) = w.vfs_files.remove(path) else {
+                w.fds.insert(fd, move entry)
+                return WASI_ERRNO_IO
+            }
+            if !file.writable {
+                w.vfs_files.insert(path, move file)
+                w.fds.insert(fd, move entry)
+                return WASI_ERRNO_ACCES
+            }
+            let chunk = gather_iovecs(mem, iovs_ptr, iovs_len)?
+            write_bytes_at(mut file.data, offset, chunk)
+            file.mtim = w.clock_realtime_ns
+            file.ctim = w.clock_realtime_ns
+            w.vfs_files.insert(path, move file)
+            w.fds.insert(fd, move entry)
+            mem.store_u32(nwritten_ptr.to_u64(), chunk.len().to_u32())?
+            WASI_ERRNO_SUCCESS
+        }
+        FdKind.PreopenDir { .. } | FdKind.Dir { .. } => {
+            w.fds.insert(fd, move entry)
+            WASI_ERRNO_ISDIR
+        }
+        FdKind.Stdin | FdKind.Stdout | FdKind.Stderr => {
+            w.fds.insert(fd, move entry)
+            WASI_ERRNO_SPIPE
+        }
+    }
+}
+
+// ============================================================================
+// Syscall Implementations: Preopens, Path Open, Seek, Tell, Close, Stat
+// ============================================================================
+
+priv fn WasiState.sys_fd_prestat_get(w: WasiState, fd: u32, buf_ptr: u32, mut mem: LinearMemory) -> u32 fails { Trap } {
+    let .Some(entry) = w.fds.get_view(fd) else {
+        return WASI_ERRNO_BADF
+    }
+    match entry.kind {
+        FdKind.PreopenDir { guest_name, .. } => {
+            let base = buf_ptr.to_u64()
+            mem.store_u8(base, WASI_PREOPENTYPE_DIR)?
+            mem.store_u8(base + 1, 0)?
+            mem.store_u8(base + 2, 0)?
+            mem.store_u8(base + 3, 0)?
+            mem.store_u32(base + 4, guest_name.len().to_u32())?
+            WASI_ERRNO_SUCCESS
+        }
+        _ => WASI_ERRNO_BADF
+    }
+}
+
+priv fn WasiState.sys_fd_prestat_dir_name(
+    w: WasiState,
+    fd: u32,
+    path_ptr: u32,
+    path_len: u32,
+    mut mem: LinearMemory,
+) -> u32 fails { Trap } {
+    let .Some(entry) = w.fds.get_view(fd) else {
+        return WASI_ERRNO_BADF
+    }
+    match entry.kind {
+        FdKind.PreopenDir { guest_name, .. } => {
+            let bytes = std.bytes.of_str(guest_name)
+            if path_len.to_u64() < bytes.len() {
+                return WASI_ERRNO_NAMETOOLONG
+            }
+            mem.write_slice(path_ptr, bytes)?
+            WASI_ERRNO_SUCCESS
+        }
+        _ => WASI_ERRNO_BADF
+    }
+}
+
+priv fn WasiState.sys_path_open(
+    mut w: WasiState,
+    dirfd: u32,
+    _dirflags: u32,
+    path_ptr: u32,
+    path_len: u32,
+    oflags_u32: u32,
+    fs_rights_base: u64,
+    fs_rights_inheriting: u64,
+    fdflags_u32: u32,
+    opened_fd_ptr: u32,
+    mut mem: LinearMemory,
+) -> u32 fails { Trap } {
+    let (base_dir, parent_rights_base, parent_rights_inh) = match w.dir_fd_info(dirfd) {
+        .Ok(info) => info
+        .Err(errno) => return errno
+    }
+    if (parent_rights_base & WASI_RIGHT_PATH_OPEN) == 0 {
+        return WASI_ERRNO_NOTCAPABLE
+    }
+
+    let rel_path = match read_guest_path(mem, path_ptr, path_len)? {
+        .Ok(p) => p
+        .Err(errno) => return errno
+    }
+    let full_path = match resolve_sandbox_path(base_dir, rel_path) {
+        .Ok(p) => p
+        .Err(errno) => return errno
+    }
+
+    let oflags = (oflags_u32 & 0xFFFF).to_u16()
+    let fdflags = (fdflags_u32 & 0xFFFF).to_u16()
+    let want_creat = (oflags & WASI_OFLAGS_CREAT) != 0
+    let want_dir = (oflags & WASI_OFLAGS_DIRECTORY) != 0 || rel_path.ends_with("/")
+    let want_excl = (oflags & WASI_OFLAGS_EXCL) != 0
+    let want_trunc = (oflags & WASI_OFLAGS_TRUNC) != 0
+    let want_write = (fs_rights_base & WASI_RIGHT_FD_WRITE) != 0
+
+    let is_dir = w.vfs_dirs.contains(full_path)
+    let is_file = w.vfs_files.contains(full_path)
+
+    if is_dir {
+        if want_creat && want_excl {
+            return WASI_ERRNO_EXIST
+        }
+        if want_trunc || want_write {
+            return WASI_ERRNO_ISDIR
+        }
+        let eff_base = (fs_rights_base & parent_rights_inh) & WASI_RIGHTS_ALL_DIR
+        let eff_inh = fs_rights_inheriting & parent_rights_inh
+        let new_fd = w.alloc_fd(FdEntry {
+            kind: FdKind.Dir { vfs_path: full_path }
+            fdflags
+            rights_base: eff_base
+            rights_inheriting: eff_inh
+        })
+        mem.store_u32(opened_fd_ptr.to_u64(), new_fd)?
+        return WASI_ERRNO_SUCCESS
+    }
+
+    if want_dir {
+        if is_file {
+            return WASI_ERRNO_NOTDIR
+        }
+        return WASI_ERRNO_NOENT
+    }
+
+    if is_file {
+        if want_creat && want_excl {
+            return WASI_ERRNO_EXIST
+        }
+        let .Some(file) = w.vfs_files.remove(full_path) else {
+            return WASI_ERRNO_IO
+        }
+        if !file.writable && (want_write || want_trunc) {
+            w.vfs_files.insert(full_path, move file)
+            return WASI_ERRNO_ACCES
+        }
+        if want_trunc {
+            file.data.clear()
+            file.mtim = w.clock_realtime_ns
+            file.ctim = w.clock_realtime_ns
+        }
+        let writable = file.writable
+        w.vfs_files.insert(full_path.clone(), move file)
+        let mut_mask = if writable {
+            WASI_RIGHTS_ALL_FILE
+        } else {
+            WASI_RIGHTS_ALL_FILE & (0xFFFF_FFFF_FFFF_FFFF ^ WASI_RIGHT_FD_WRITE ^ WASI_RIGHT_FD_ALLOCATE ^ WASI_RIGHT_FD_FILESTAT_SET_SIZE)
+        }
+        let eff_base = (fs_rights_base & parent_rights_inh) & mut_mask
+        let new_fd = w.alloc_fd(FdEntry {
+            kind: FdKind.File { vfs_path: full_path, offset: 0 }
+            fdflags
+            rights_base: eff_base
+            rights_inheriting: 0
+        })
+        mem.store_u32(opened_fd_ptr.to_u64(), new_fd)?
+        return WASI_ERRNO_SUCCESS
+    }
+
+    // File does not exist yet
+    if !want_creat {
+        return WASI_ERRNO_NOENT
+    }
+    if (parent_rights_base & WASI_RIGHT_PATH_CREATE_FILE) == 0 {
+        return WASI_ERRNO_NOTCAPABLE
+    }
+    if full_path.is_empty() {
+        return WASI_ERRNO_ISDIR
+    }
+    let parent = parent_vfs_path(full_path)
+    if !w.vfs_dirs.contains(parent) {
+        return WASI_ERRNO_NOENT
+    }
+    let ino = w.next_ino
+    w.next_ino += 1
+    let rt = w.clock_realtime_ns
+    w.vfs_files.insert(full_path.clone(), VfsFileEntry {
+        data: []
+        writable: true
+        ino
+        atim: rt
+        mtim: rt
+        ctim: rt
+    })
+    let eff_base = (fs_rights_base & parent_rights_inh) & WASI_RIGHTS_ALL_FILE
+    let new_fd = w.alloc_fd(FdEntry {
+        kind: FdKind.File { vfs_path: full_path, offset: 0 }
+        fdflags
+        rights_base: eff_base
+        rights_inheriting: 0
+    })
+    mem.store_u32(opened_fd_ptr.to_u64(), new_fd)?
+    WASI_ERRNO_SUCCESS
+}
+
+priv fn WasiState.sys_fd_close(mut w: WasiState, fd: u32) -> u32 {
+    if w.fds.remove(fd) is .Some(_) {
+        WASI_ERRNO_SUCCESS
+    } else {
+        WASI_ERRNO_BADF
+    }
+}
+
+priv fn WasiState.sys_fd_renumber(mut w: WasiState, fd: u32, to: u32) -> u32 {
+    if fd == to {
+        return if w.fds.contains(fd) { WASI_ERRNO_SUCCESS } else { WASI_ERRNO_BADF }
+    }
+    let .Some(entry) = w.fds.remove(fd) else {
+        return WASI_ERRNO_BADF
+    }
+    let _ = w.fds.remove(to)
+    w.fds.insert(to, move entry)
+    WASI_ERRNO_SUCCESS
+}
+
+priv fn WasiState.sys_fd_seek(
+    mut w: WasiState,
+    fd: u32,
+    delta: i64,
+    whence_u32: u32,
+    newoffset_ptr: u32,
+    mut mem: LinearMemory,
+) -> u32 fails { Trap } {
+    let .Some(entry) = w.fds.remove(fd) else {
+        return WASI_ERRNO_BADF
+    }
+    match entry.kind {
+        FdKind.File { vfs_path, offset } => {
+            if (entry.rights_base & WASI_RIGHT_FD_SEEK) == 0 {
+                w.fds.insert(fd, move entry)
+                return WASI_ERRNO_NOTCAPABLE
+            }
+            let path = vfs_path.clone()
+            let cur_off = offset
+            let file_len: u64 = if w.vfs_files.get_view(path) is .Some(f) {
+                f.data.len()
+            } else {
+                w.fds.insert(fd, move entry)
+                return WASI_ERRNO_IO
+            }
+            let base_opt: Option<u64> = if whence_u32 == WASI_WHENCE_SET.to_u32() {
+                .Some(0)
+            } else if whence_u32 == WASI_WHENCE_CUR.to_u32() {
+                .Some(cur_off)
+            } else if whence_u32 == WASI_WHENCE_END.to_u32() {
+                .Some(file_len)
+            } else {
+                .None
+            }
+            let .Some(base) = base_opt else {
+                w.fds.insert(fd, move entry)
+                return WASI_ERRNO_INVAL
+            }
+            let new_off_opt = checked_seek_offset(base, delta)
+            let .Some(new_off) = new_off_opt else {
+                w.fds.insert(fd, move entry)
+                return WASI_ERRNO_INVAL
+            }
+            w.fds.insert(fd, FdEntry {
+                kind: FdKind.File { vfs_path: path, offset: new_off }
+                fdflags: entry.fdflags
+                rights_base: entry.rights_base
+                rights_inheriting: entry.rights_inheriting
+            })
+            mem.store_u64(newoffset_ptr.to_u64(), new_off)?
+            WASI_ERRNO_SUCCESS
+        }
+        FdKind.PreopenDir { .. } | FdKind.Dir { .. } => {
+            w.fds.insert(fd, move entry)
+            WASI_ERRNO_ISDIR
+        }
+        FdKind.Stdin | FdKind.Stdout | FdKind.Stderr => {
+            w.fds.insert(fd, move entry)
+            WASI_ERRNO_SPIPE
+        }
+    }
+}
+
+priv fn WasiState.sys_fd_tell(w: WasiState, fd: u32, offset_ptr: u32, mut mem: LinearMemory) -> u32 fails { Trap } {
+    let .Some(entry) = w.fds.get_view(fd) else {
+        return WASI_ERRNO_BADF
+    }
+    match entry.kind {
+        FdKind.File { offset, .. } => {
+            if (entry.rights_base & WASI_RIGHT_FD_TELL) == 0 {
+                return WASI_ERRNO_NOTCAPABLE
+            }
+            mem.store_u64(offset_ptr.to_u64(), offset)?
+            WASI_ERRNO_SUCCESS
+        }
+        FdKind.PreopenDir { .. } | FdKind.Dir { .. } => WASI_ERRNO_ISDIR
+        FdKind.Stdin | FdKind.Stdout | FdKind.Stderr => WASI_ERRNO_SPIPE
+    }
+}
+
+priv fn WasiState.sys_fd_fdstat_get(w: WasiState, fd: u32, buf_ptr: u32, mut mem: LinearMemory) -> u32 fails { Trap } {
+    let .Some(entry) = w.fds.get_view(fd) else {
+        return WASI_ERRNO_BADF
+    }
+    let ft = fd_kind_filetype(entry.kind)
+    let base = buf_ptr.to_u64()
+    mem.store_u8(base, ft)?
+    mem.store_u8(base + 1, 0)?
+    mem.store_u16(base + 2, entry.fdflags)?
+    mem.store_u32(base + 4, 0)?
+    mem.store_u64(base + 8, entry.rights_base)?
+    mem.store_u64(base + 16, entry.rights_inheriting)?
+    WASI_ERRNO_SUCCESS
+}
+
+priv fn WasiState.sys_fd_fdstat_set_flags(mut w: WasiState, fd: u32, flags_u32: u32) -> u32 {
+    let .Some(entry) = w.fds.remove(fd) else {
+        return WASI_ERRNO_BADF
+    }
+    if (entry.rights_base & WASI_RIGHT_FD_FDSTAT_SET_FLAGS) == 0 {
+        w.fds.insert(fd, move entry)
+        return WASI_ERRNO_NOTCAPABLE
+    }
+    entry.fdflags = (flags_u32 & 0xFFFF).to_u16()
+    w.fds.insert(fd, move entry)
+    WASI_ERRNO_SUCCESS
+}
+
+priv fn WasiState.sys_fd_fdstat_set_rights(
+    mut w: WasiState,
+    fd: u32,
+    rights_base: u64,
+    rights_inheriting: u64,
+) -> u32 {
+    let .Some(entry) = w.fds.remove(fd) else {
+        return WASI_ERRNO_BADF
+    }
+    // Can only narrow rights, never add new rights
+    if (rights_base & (0xFFFF_FFFF_FFFF_FFFF ^ entry.rights_base)) != 0
+        || (rights_inheriting & (0xFFFF_FFFF_FFFF_FFFF ^ entry.rights_inheriting)) != 0 {
+        w.fds.insert(fd, move entry)
+        return WASI_ERRNO_NOTCAPABLE
+    }
+    entry.rights_base = rights_base
+    entry.rights_inheriting = rights_inheriting
+    w.fds.insert(fd, move entry)
+    WASI_ERRNO_SUCCESS
+}
+
+priv fn WasiState.sys_fd_filestat_get(w: WasiState, fd: u32, buf_ptr: u32, mut mem: LinearMemory) -> u32 fails { Trap } {
+    let .Some(entry) = w.fds.get_view(fd) else {
+        return WASI_ERRNO_BADF
+    }
+    match entry.kind {
+        FdKind.Stdin => {
+            write_filestat(mut mem, buf_ptr, 0, WASI_FILETYPE_CHARACTER_DEVICE, 0, 0, 0, 0)?
+            WASI_ERRNO_SUCCESS
+        }
+        FdKind.Stdout => {
+            write_filestat(mut mem, buf_ptr, 1, WASI_FILETYPE_CHARACTER_DEVICE, 0, 0, 0, 0)?
+            WASI_ERRNO_SUCCESS
+        }
+        FdKind.Stderr => {
+            write_filestat(mut mem, buf_ptr, 2, WASI_FILETYPE_CHARACTER_DEVICE, 0, 0, 0, 0)?
+            WASI_ERRNO_SUCCESS
+        }
+        FdKind.PreopenDir { vfs_path, .. } | FdKind.Dir { vfs_path } => {
+            let .Some(d) = w.vfs_dirs.get_view(vfs_path) else {
+                return WASI_ERRNO_IO
+            }
+            write_filestat(mut mem, buf_ptr, d.ino, WASI_FILETYPE_DIRECTORY, 0, d.atim, d.mtim, d.ctim)?
+            WASI_ERRNO_SUCCESS
+        }
+        FdKind.File { vfs_path, .. } => {
+            let .Some(f) = w.vfs_files.get_view(vfs_path) else {
+                return WASI_ERRNO_IO
+            }
+            write_filestat(mut mem, buf_ptr, f.ino, WASI_FILETYPE_REGULAR_FILE, f.data.len(), f.atim, f.mtim, f.ctim)?
+            WASI_ERRNO_SUCCESS
+        }
+    }
+}
+
+priv fn WasiState.sys_fd_filestat_set_size(mut w: WasiState, fd: u32, new_size: u64) -> u32 {
+    let .Some(entry) = w.fds.remove(fd) else {
+        return WASI_ERRNO_BADF
+    }
+    if (entry.rights_base & WASI_RIGHT_FD_FILESTAT_SET_SIZE) == 0 {
+        w.fds.insert(fd, move entry)
+        return WASI_ERRNO_NOTCAPABLE
+    }
+    match entry.kind {
+        FdKind.File { vfs_path, .. } => {
+            let path = vfs_path.clone()
+            let .Some(file) = w.vfs_files.remove(path) else {
+                w.fds.insert(fd, move entry)
+                return WASI_ERRNO_IO
+            }
+            if !file.writable {
+                w.vfs_files.insert(path, move file)
+                w.fds.insert(fd, move entry)
+                return WASI_ERRNO_ACCES
+            }
+            resize_bytes(mut file.data, new_size)
+            file.mtim = w.clock_realtime_ns
+            file.ctim = w.clock_realtime_ns
+            w.vfs_files.insert(path, move file)
+            w.fds.insert(fd, move entry)
+            WASI_ERRNO_SUCCESS
+        }
+        FdKind.PreopenDir { .. } | FdKind.Dir { .. } => {
+            w.fds.insert(fd, move entry)
+            WASI_ERRNO_ISDIR
+        }
+        _ => {
+            w.fds.insert(fd, move entry)
+            WASI_ERRNO_INVAL
+        }
+    }
+}
+
+priv fn WasiState.sys_fd_filestat_set_times(
+    mut w: WasiState,
+    fd: u32,
+    atim: u64,
+    mtim: u64,
+    fst_flags_u32: u32,
+) -> u32 {
+    let .Some(entry) = w.fds.remove(fd) else {
+        return WASI_ERRNO_BADF
+    }
+    let flags = (fst_flags_u32 & 0xFFFF).to_u16()
+    let now = w.clock_realtime_ns
+    match entry.kind {
+        FdKind.File { vfs_path, .. } => {
+            let path = vfs_path.clone()
+            if w.vfs_files.remove(path) is .Some(file) {
+                apply_fst_times(mut file.atim, mut file.mtim, mut file.ctim, atim, mtim, flags, now)
+                w.vfs_files.insert(path, move file)
+            }
+            w.fds.insert(fd, move entry)
+            WASI_ERRNO_SUCCESS
+        }
+        FdKind.PreopenDir { vfs_path, .. } | FdKind.Dir { vfs_path } => {
+            let path = vfs_path.clone()
+            if w.vfs_dirs.remove(path) is .Some(d) {
+                let updated = d
+                apply_fst_times(mut updated.atim, mut updated.mtim, mut updated.ctim, atim, mtim, flags, now)
+                w.vfs_dirs.insert(path, updated)
+            }
+            w.fds.insert(fd, move entry)
+            WASI_ERRNO_SUCCESS
+        }
+        _ => {
+            w.fds.insert(fd, move entry)
+            WASI_ERRNO_SUCCESS
+        }
+    }
+}
+
+priv fn WasiState.sys_fd_sync(w: WasiState, fd: u32) -> u32 {
+    if !w.fds.contains(fd) {
+        return WASI_ERRNO_BADF
+    }
+    WASI_ERRNO_SUCCESS
+}
+
+priv fn WasiState.sys_fd_allocate(mut w: WasiState, fd: u32, offset: u64, len: u64) -> u32 {
+    if len > std.u64.MAX - offset {
+        return WASI_ERRNO_OVERFLOW
+    }
+    let .Some(entry) = w.fds.remove(fd) else {
+        return WASI_ERRNO_BADF
+    }
+    if (entry.rights_base & WASI_RIGHT_FD_ALLOCATE) == 0 {
+        w.fds.insert(fd, move entry)
+        return WASI_ERRNO_NOTCAPABLE
+    }
+    match entry.kind {
+        FdKind.File { vfs_path, .. } => {
+            let path = vfs_path.clone()
+            let .Some(file) = w.vfs_files.remove(path) else {
+                w.fds.insert(fd, move entry)
+                return WASI_ERRNO_IO
+            }
+            if !file.writable {
+                w.vfs_files.insert(path, move file)
+                w.fds.insert(fd, move entry)
+                return WASI_ERRNO_ACCES
+            }
+            let target = offset + len
+            if target > file.data.len() {
+                resize_bytes(mut file.data, target)
+                file.mtim = w.clock_realtime_ns
+                file.ctim = w.clock_realtime_ns
+            }
+            w.vfs_files.insert(path, move file)
+            w.fds.insert(fd, move entry)
+            WASI_ERRNO_SUCCESS
+        }
+        _ => {
+            w.fds.insert(fd, move entry)
+            WASI_ERRNO_BADF
+        }
+    }
+}
+
+priv fn WasiState.sys_fd_readdir(
+    w: WasiState,
+    fd: u32,
+    buf_ptr: u32,
+    buf_len: u32,
+    cookie: u64,
+    bufused_ptr: u32,
+    mut mem: LinearMemory,
+) -> u32 fails { Trap } {
+    let (dir_path, rights_base, _) = match w.dir_fd_info(fd) {
+        .Ok(info) => info
+        .Err(errno) => return errno
+    }
+    if (rights_base & WASI_RIGHT_FD_READDIR) == 0 {
+        return WASI_ERRNO_NOTCAPABLE
+    }
+
+    let children = w.list_direct_children(dir_path)
+    let cap = buf_len.to_u64()
+    let out: Vec<u8> = Vec.with_capacity(cap)
+
+    let idx = cookie
+    while idx < children.len() && out.len() < cap {
+        let ch = children[idx]
+        let name_bytes = std.bytes.of_str(ch.name)
+        let d_next = idx + 1
+        let rec: Vec<u8> = Vec.with_capacity(24 + name_bytes.len())
+        push_u64_le(mut rec, d_next)
+        push_u64_le(mut rec, ch.ino)
+        push_u32_le(mut rec, name_bytes.len().to_u32())
+        rec.push(ch.filetype)
+        rec.push(0)
+        rec.push(0)
+        rec.push(0)
+        for b in name_bytes {
+            rec.push(b)
+        }
+        let avail = cap - out.len()
+        let take = if rec.len() < avail { rec.len() } else { avail }
+        for i in 0..take {
+            out.push(rec[i])
+        }
+        idx += 1
+    }
+
+    let used = out.len()
+    mem.write_slice(buf_ptr, out)?
+    mem.store_u32(bufused_ptr.to_u64(), used.to_u32())?
+    WASI_ERRNO_SUCCESS
+}
+
+// ============================================================================
+// Syscall Implementations: Path Operations
+// ============================================================================
+
+priv fn WasiState.sys_path_filestat_get(
+    w: WasiState,
+    dirfd: u32,
+    _flags: u32,
+    path_ptr: u32,
+    path_len: u32,
+    buf_ptr: u32,
+    mut mem: LinearMemory,
+) -> u32 fails { Trap } {
+    let (base_dir, rights_base, _) = match w.dir_fd_info(dirfd) {
+        .Ok(info) => info
+        .Err(errno) => return errno
+    }
+    if (rights_base & WASI_RIGHT_PATH_FILESTAT_GET) == 0 {
+        return WASI_ERRNO_NOTCAPABLE
+    }
+    let rel_path = match read_guest_path(mem, path_ptr, path_len)? {
+        .Ok(p) => p
+        .Err(errno) => return errno
+    }
+    let full_path = match resolve_sandbox_path(base_dir, rel_path) {
+        .Ok(p) => p
+        .Err(errno) => return errno
+    }
+    if w.vfs_files.get_view(full_path) is .Some(f) {
+        write_filestat(mut mem, buf_ptr, f.ino, WASI_FILETYPE_REGULAR_FILE, f.data.len(), f.atim, f.mtim, f.ctim)?
+        return WASI_ERRNO_SUCCESS
+    }
+    if w.vfs_dirs.get_view(full_path) is .Some(d) {
+        write_filestat(mut mem, buf_ptr, d.ino, WASI_FILETYPE_DIRECTORY, 0, d.atim, d.mtim, d.ctim)?
+        return WASI_ERRNO_SUCCESS
+    }
+    WASI_ERRNO_NOENT
+}
+
+priv fn WasiState.sys_path_filestat_set_times(
+    mut w: WasiState,
+    dirfd: u32,
+    _flags: u32,
+    path_ptr: u32,
+    path_len: u32,
+    atim: u64,
+    mtim: u64,
+    fst_flags_u32: u32,
+    mem: LinearMemory,
+) -> u32 fails { Trap } {
+    let (base_dir, rights_base, _) = match w.dir_fd_info(dirfd) {
+        .Ok(info) => info
+        .Err(errno) => return errno
+    }
+    if (rights_base & WASI_RIGHT_PATH_FILESTAT_SET_TIMES) == 0 {
+        return WASI_ERRNO_NOTCAPABLE
+    }
+    let rel_path = match read_guest_path(mem, path_ptr, path_len)? {
+        .Ok(p) => p
+        .Err(errno) => return errno
+    }
+    let full_path = match resolve_sandbox_path(base_dir, rel_path) {
+        .Ok(p) => p
+        .Err(errno) => return errno
+    }
+    let flags = (fst_flags_u32 & 0xFFFF).to_u16()
+    let now = w.clock_realtime_ns
+    if w.vfs_files.remove(full_path) is .Some(f) {
+        apply_fst_times(mut f.atim, mut f.mtim, mut f.ctim, atim, mtim, flags, now)
+        w.vfs_files.insert(full_path, move f)
+        return WASI_ERRNO_SUCCESS
+    }
+    if w.vfs_dirs.remove(full_path) is .Some(d) {
+        let updated = d
+        apply_fst_times(mut updated.atim, mut updated.mtim, mut updated.ctim, atim, mtim, flags, now)
+        w.vfs_dirs.insert(full_path, updated)
+        return WASI_ERRNO_SUCCESS
+    }
+    WASI_ERRNO_NOENT
+}
+
+priv fn WasiState.sys_path_create_directory(
+    mut w: WasiState,
+    dirfd: u32,
+    path_ptr: u32,
+    path_len: u32,
+    mem: LinearMemory,
+) -> u32 fails { Trap } {
+    let (base_dir, rights_base, _) = match w.dir_fd_info(dirfd) {
+        .Ok(info) => info
+        .Err(errno) => return errno
+    }
+    if (rights_base & WASI_RIGHT_PATH_CREATE_DIRECTORY) == 0 {
+        return WASI_ERRNO_NOTCAPABLE
+    }
+    let rel_path = match read_guest_path(mem, path_ptr, path_len)? {
+        .Ok(p) => p
+        .Err(errno) => return errno
+    }
+    let full_path = match resolve_sandbox_path(base_dir, rel_path) {
+        .Ok(p) => p
+        .Err(errno) => return errno
+    }
+    if full_path.is_empty() || w.vfs_dirs.contains(full_path) || w.vfs_files.contains(full_path) {
+        return WASI_ERRNO_EXIST
+    }
+    let parent = parent_vfs_path(full_path)
+    if !w.vfs_dirs.contains(parent) {
+        return WASI_ERRNO_NOENT
+    }
+    let ino = w.next_ino
+    w.next_ino += 1
+    let rt = w.clock_realtime_ns
+    w.vfs_dirs.insert(full_path, VfsDirEntry { ino, atim: rt, mtim: rt, ctim: rt })
+    WASI_ERRNO_SUCCESS
+}
+
+priv fn WasiState.sys_path_unlink_file(
+    mut w: WasiState,
+    dirfd: u32,
+    path_ptr: u32,
+    path_len: u32,
+    mem: LinearMemory,
+) -> u32 fails { Trap } {
+    let (base_dir, rights_base, _) = match w.dir_fd_info(dirfd) {
+        .Ok(info) => info
+        .Err(errno) => return errno
+    }
+    if (rights_base & WASI_RIGHT_PATH_UNLINK_FILE) == 0 {
+        return WASI_ERRNO_NOTCAPABLE
+    }
+    let rel_path = match read_guest_path(mem, path_ptr, path_len)? {
+        .Ok(p) => p
+        .Err(errno) => return errno
+    }
+    let full_path = match resolve_sandbox_path(base_dir, rel_path) {
+        .Ok(p) => p
+        .Err(errno) => return errno
+    }
+    if w.vfs_dirs.contains(full_path) {
+        return WASI_ERRNO_ISDIR
+    }
+    if w.vfs_files.remove(full_path) is .Some(_) {
+        return WASI_ERRNO_SUCCESS
+    }
+    WASI_ERRNO_NOENT
+}
+
+priv fn WasiState.sys_path_remove_directory(
+    mut w: WasiState,
+    dirfd: u32,
+    path_ptr: u32,
+    path_len: u32,
+    mem: LinearMemory,
+) -> u32 fails { Trap } {
+    let (base_dir, rights_base, _) = match w.dir_fd_info(dirfd) {
+        .Ok(info) => info
+        .Err(errno) => return errno
+    }
+    if (rights_base & WASI_RIGHT_PATH_REMOVE_DIRECTORY) == 0 {
+        return WASI_ERRNO_NOTCAPABLE
+    }
+    let rel_path = match read_guest_path(mem, path_ptr, path_len)? {
+        .Ok(p) => p
+        .Err(errno) => return errno
+    }
+    let full_path = match resolve_sandbox_path(base_dir, rel_path) {
+        .Ok(p) => p
+        .Err(errno) => return errno
+    }
+    if w.vfs_files.contains(full_path) {
+        return WASI_ERRNO_NOTDIR
+    }
+    if full_path.is_empty() || !w.vfs_dirs.contains(full_path) {
+        return WASI_ERRNO_NOENT
+    }
+    if !w.list_direct_children(full_path).is_empty() {
+        return WASI_ERRNO_NOTEMPTY
+    }
+    let _ = w.vfs_dirs.remove(full_path)
+    WASI_ERRNO_SUCCESS
+}
+
+priv fn WasiState.sys_path_rename(
+    mut w: WasiState,
+    old_fd: u32,
+    old_path_ptr: u32,
+    old_path_len: u32,
+    new_fd: u32,
+    new_path_ptr: u32,
+    new_path_len: u32,
+    mem: LinearMemory,
+) -> u32 fails { Trap } {
+    let (old_base, old_rights, _) = match w.dir_fd_info(old_fd) {
+        .Ok(info) => info
+        .Err(errno) => return errno
+    }
+    if (old_rights & WASI_RIGHT_PATH_RENAME_SOURCE) == 0 {
+        return WASI_ERRNO_NOTCAPABLE
+    }
+    let (new_base, new_rights, _) = match w.dir_fd_info(new_fd) {
+        .Ok(info) => info
+        .Err(errno) => return errno
+    }
+    if (new_rights & WASI_RIGHT_PATH_RENAME_TARGET) == 0 {
+        return WASI_ERRNO_NOTCAPABLE
+    }
+    let old_rel = match read_guest_path(mem, old_path_ptr, old_path_len)? {
+        .Ok(p) => p
+        .Err(errno) => return errno
+    }
+    let new_rel = match read_guest_path(mem, new_path_ptr, new_path_len)? {
+        .Ok(p) => p
+        .Err(errno) => return errno
+    }
+    let src_path = match resolve_sandbox_path(old_base, old_rel) {
+        .Ok(p) => p
+        .Err(errno) => return errno
+    }
+    let dst_path = match resolve_sandbox_path(new_base, new_rel) {
+        .Ok(p) => p
+        .Err(errno) => return errno
+    }
+    if dst_path.is_empty() {
+        return WASI_ERRNO_ISDIR
+    }
+    let dst_parent = parent_vfs_path(dst_path)
+    if !w.vfs_dirs.contains(dst_parent) {
+        return WASI_ERRNO_NOENT
+    }
+    if src_path == dst_path {
+        if w.vfs_files.contains(src_path) || w.vfs_dirs.contains(src_path) {
+            return WASI_ERRNO_SUCCESS
+        }
+        return WASI_ERRNO_NOENT
+    }
+    if w.vfs_files.remove(src_path) is .Some(file) {
+        if w.vfs_dirs.contains(dst_path) {
+            w.vfs_files.insert(src_path, move file)
+            return WASI_ERRNO_ISDIR
+        }
+        w.vfs_files.insert(dst_path, move file)
+        return WASI_ERRNO_SUCCESS
+    }
+    if w.vfs_dirs.contains(src_path) {
+        if w.vfs_files.contains(dst_path) {
+            return WASI_ERRNO_NOTDIR
+        }
+        if w.vfs_dirs.contains(dst_path) && !w.list_direct_children(dst_path).is_empty() {
+            return WASI_ERRNO_NOTEMPTY
+        }
+        // Move directory entry and all nested files/subdirs
+        let prefix = "${src_path}/"
+        let moved_files: Vec<(str, VfsFileEntry)> = []
+        let file_keys: Vec<str> = []
+        for k in w.vfs_files.keys_view() {
+            if k.starts_with(prefix) {
+                file_keys.push(k.clone())
+            }
+        }
+        for fk in file_keys {
+            if w.vfs_files.remove(fk) is .Some(fe) {
+                let suffix = fk[prefix.len()..fk.len()].clone()
+                moved_files.push(("${dst_path}/$suffix", move fe))
+            }
+        }
+        for item in move moved_files {
+            w.vfs_files.insert(item.0, item.1)
+        }
+        let dir_keys: Vec<str> = []
+        for k in w.vfs_dirs.keys_view() {
+            if k == src_path || k.starts_with(prefix) {
+                dir_keys.push(k.clone())
+            }
+        }
+        let moved_dirs: Vec<(str, VfsDirEntry)> = []
+        for dk in dir_keys {
+            if w.vfs_dirs.remove(dk) is .Some(de) {
+                let new_dk = if dk == src_path {
+                    dst_path.clone()
+                } else {
+                    let suffix = dk[prefix.len()..dk.len()].clone()
+                    "${dst_path}/$suffix"
+                }
+                moved_dirs.push((new_dk, move de))
+            }
+        }
+        for item in move moved_dirs {
+            w.vfs_dirs.insert(item.0, item.1)
+        }
+        return WASI_ERRNO_SUCCESS
+    }
+    WASI_ERRNO_NOENT
+}
+
+// ============================================================================
+// Syscall Implementations: Args, Environ, Clocks, Random, Poll
+// ============================================================================
+
+priv fn WasiState.sys_str_list_sizes_get(
+    _w: WasiState,
+    items: Vec<str>,
+    count_ptr: u32,
+    buf_size_ptr: u32,
+    mut mem: LinearMemory,
+) -> u32 fails { Trap } {
+    let total_bytes: u64 = 0
+    for s in items {
+        total_bytes += s.len() + 1
+    }
+    mem.store_u32(count_ptr.to_u64(), items.len().to_u32())?
+    mem.store_u32(buf_size_ptr.to_u64(), total_bytes.to_u32())?
+    WASI_ERRNO_SUCCESS
+}
+
+priv fn WasiState.sys_str_list_get(
+    _w: WasiState,
+    items: Vec<str>,
+    ptrs_base: u32,
+    buf_base: u32,
+    mut mem: LinearMemory,
+) -> u32 fails { Trap } {
+    let cur_ptr = buf_base
+    for i in 0..items.len() {
+        mem.store_u32(ptrs_base.to_u64() + i * 4, cur_ptr)?
+        let bytes = std.bytes.of_str(items[i])
+        let n = bytes.len()
+        mem.write_slice(cur_ptr, bytes)?
+        mem.store_u8(cur_ptr.to_u64() + n, 0)?
+        cur_ptr += (n + 1).to_u32()
+    }
+    WASI_ERRNO_SUCCESS
+}
+
+priv fn WasiState.sys_clock_time_get(
+    w: WasiState,
+    clock_id: u32,
+    _precision: u64,
+    time_ptr: u32,
+    mut mem: LinearMemory,
+) -> u32 fails { Trap } {
+    if clock_id == WASI_CLOCK_REALTIME {
+        mem.store_u64(time_ptr.to_u64(), w.clock_realtime_ns)?
+        return WASI_ERRNO_SUCCESS
+    }
+    if clock_id == WASI_CLOCK_MONOTONIC
+        || clock_id == WASI_CLOCK_PROCESS_CPUTIME_ID
+        || clock_id == WASI_CLOCK_THREAD_CPUTIME_ID {
+        mem.store_u64(time_ptr.to_u64(), w.clock_monotonic_ns)?
+        return WASI_ERRNO_SUCCESS
+    }
+    WASI_ERRNO_INVAL
+}
+
+priv fn WasiState.sys_clock_res_get(
+    _w: WasiState,
+    clock_id: u32,
+    res_ptr: u32,
+    mut mem: LinearMemory,
+) -> u32 fails { Trap } {
+    if clock_id <= WASI_CLOCK_THREAD_CPUTIME_ID {
+        mem.store_u64(res_ptr.to_u64(), 1)?
+        return WASI_ERRNO_SUCCESS
+    }
+    WASI_ERRNO_INVAL
+}
+
+priv fn WasiState.sys_random_get(
+    mut w: WasiState,
+    buf_ptr: u32,
+    buf_len: u32,
+    mut mem: LinearMemory,
+) -> u32 fails { Trap } {
+    let n = buf_len.to_u64()
+    let out: Vec<u8> = Vec.with_capacity(n)
+    let i: u64 = 0
+    while i < n {
+        let rnd = splitmix64_next(mut w.prng_state)
+        let j: u64 = 0
+        while j < 8 && i < n {
+            out.push(((rnd >> (j * 8)) & 0xFF).to_u8())
+            i += 1
+            j += 1
+        }
+    }
+    mem.write_slice(buf_ptr, out)?
+    WASI_ERRNO_SUCCESS
+}
+
+priv fn WasiState.sys_poll_oneoff(
+    mut w: WasiState,
+    in_ptr: u32,
+    out_ptr: u32,
+    nsubscriptions: u32,
+    nevents_ptr: u32,
+    mut mem: LinearMemory,
+) -> u32 fails { Trap } {
+    if nsubscriptions == 0 {
+        return WASI_ERRNO_INVAL
+    }
+    let count = nsubscriptions.to_u64()
+    let nevents: u32 = 0
+    for i in 0..count {
+        let sub_base = in_ptr.to_u64() + i * 48
+        let userdata = mem.load_u64(sub_base)?
+        let tag = mem.load_u8(sub_base + 8)?
+        let ev_base = out_ptr.to_u64() + nevents.to_u64() * 32
+
+        if tag == WASI_EVENTTYPE_CLOCK {
+            let clock_id = mem.load_u32(sub_base + 16)?
+            let timeout = mem.load_u64(sub_base + 24)?
+            let flags = mem.load_u16(sub_base + 40)?
+            let is_abs = (flags & WASI_SUBCLOCKFLAGS_ABSTIME) != 0
+            let ev_errno: u16 = if clock_id == WASI_CLOCK_REALTIME {
+                if is_abs {
+                    if timeout > w.clock_realtime_ns {
+                        w.clock_realtime_ns = timeout
+                    }
+                } else {
+                    w.clock_realtime_ns = saturating_add_u64(w.clock_realtime_ns, timeout)
+                }
+                WASI_ERRNO_SUCCESS.to_u16()
+            } else if clock_id <= WASI_CLOCK_THREAD_CPUTIME_ID {
+                if is_abs {
+                    if timeout > w.clock_monotonic_ns {
+                        w.clock_monotonic_ns = timeout
+                    }
+                } else {
+                    w.clock_monotonic_ns = saturating_add_u64(w.clock_monotonic_ns, timeout)
+                }
+                WASI_ERRNO_SUCCESS.to_u16()
+            } else {
+                WASI_ERRNO_INVAL.to_u16()
+            }
+            write_poll_event(mut mem, ev_base, userdata, ev_errno, WASI_EVENTTYPE_CLOCK, 0, 0)?
+            nevents += 1
+        } else if tag == WASI_EVENTTYPE_FD_READ {
+            let fd = mem.load_u32(sub_base + 16)?
+            let (ev_errno, avail) = w.poll_fd_read_avail(fd)
+            write_poll_event(mut mem, ev_base, userdata, ev_errno, WASI_EVENTTYPE_FD_READ, avail, 0)?
+            nevents += 1
+        } else if tag == WASI_EVENTTYPE_FD_WRITE {
+            let fd = mem.load_u32(sub_base + 16)?
+            let (ev_errno, avail) = w.poll_fd_write_avail(fd)
+            write_poll_event(mut mem, ev_base, userdata, ev_errno, WASI_EVENTTYPE_FD_WRITE, avail, 0)?
+            nevents += 1
+        } else {
+            write_poll_event(mut mem, ev_base, userdata, WASI_ERRNO_INVAL.to_u16(), tag, 0, 0)?
+            nevents += 1
+        }
+    }
+    mem.store_u32(nevents_ptr.to_u64(), nevents)?
+    WASI_ERRNO_SUCCESS
+}
+
+// ============================================================================
+// Private Helpers
+// ============================================================================
+
+priv fn WasiState.alloc_fd(mut w: WasiState, move entry: FdEntry) -> u32 {
+    let fd = w.next_fd
+    while w.fds.contains(fd) {
+        fd += 1
+    }
+    w.next_fd = fd + 1
+    w.fds.insert(fd, move entry)
+    fd
+}
+
+priv fn WasiState.dir_fd_info(w: WasiState, fd: u32) -> Result<(str, u64, u64), u32> {
+    let .Some(entry) = w.fds.get_view(fd) else {
+        return .Err(WASI_ERRNO_BADF)
+    }
+    match entry.kind {
+        FdKind.PreopenDir { vfs_path, .. } => .Ok((vfs_path.clone(), entry.rights_base, entry.rights_inheriting))
+        FdKind.Dir { vfs_path } => .Ok((vfs_path.clone(), entry.rights_base, entry.rights_inheriting))
+        _ => .Err(WASI_ERRNO_NOTDIR)
+    }
+}
+
+priv fn WasiState.list_direct_children(w: WasiState, dir_path: str) -> Vec<DirChild> {
+    let entries: Vec<DirChild> = []
+    let prefix = if dir_path.is_empty() { "" } else { "${dir_path}/" }
+
+    for k in w.vfs_dirs.keys_view() {
+        if k.is_empty() || k == dir_path { continue }
+        if prefix.is_empty() {
+            if !k.contains("/") {
+                if w.vfs_dirs.get_view(k) is .Some(d) {
+                    entries.push(DirChild { name: k.clone(), ino: d.ino, filetype: WASI_FILETYPE_DIRECTORY })
+                }
+            }
+        } else if k.starts_with(prefix) {
+            let rest = k[prefix.len()..k.len()].clone()
+            if !rest.is_empty() && !rest.contains("/") {
+                if w.vfs_dirs.get_view(k) is .Some(d) {
+                    entries.push(DirChild { name: rest, ino: d.ino, filetype: WASI_FILETYPE_DIRECTORY })
+                }
+            }
+        }
+    }
+
+    for k in w.vfs_files.keys_view() {
+        if prefix.is_empty() {
+            if !k.contains("/") {
+                if w.vfs_files.get_view(k) is .Some(f) {
+                    entries.push(DirChild { name: k.clone(), ino: f.ino, filetype: WASI_FILETYPE_REGULAR_FILE })
+                }
+            }
+        } else if k.starts_with(prefix) {
+            let rest = k[prefix.len()..k.len()].clone()
+            if !rest.is_empty() && !rest.contains("/") {
+                if w.vfs_files.get_view(k) is .Some(f) {
+                    entries.push(DirChild { name: rest, ino: f.ino, filetype: WASI_FILETYPE_REGULAR_FILE })
+                }
+            }
+        }
+    }
+
+    entries.sort_by { (a: DirChild, b: DirChild) -> Ordering => a.name.cmp(b.name) }
+    entries
+}
+
+priv fn WasiState.poll_fd_read_avail(w: WasiState, fd: u32) -> (u16, u64) {
+    let .Some(entry) = w.fds.get_view(fd) else {
+        return (WASI_ERRNO_BADF.to_u16(), 0)
+    }
+    match entry.kind {
+        FdKind.Stdin => {
+            let rem = if w.stdin_pos < w.stdin.len() { w.stdin.len() - w.stdin_pos } else { 0 }
+            (WASI_ERRNO_SUCCESS.to_u16(), rem)
+        }
+        FdKind.File { vfs_path, offset } => {
+            let rem: u64 = if w.vfs_files.get_view(vfs_path) is .Some(f) {
+                if offset < f.data.len() { f.data.len() - offset } else { 0 }
+            } else {
+                0
+            }
+            (WASI_ERRNO_SUCCESS.to_u16(), rem)
+        }
+        _ => (WASI_ERRNO_SUCCESS.to_u16(), 0)
+    }
+}
+
+priv fn WasiState.poll_fd_write_avail(w: WasiState, fd: u32) -> (u16, u64) {
+    let .Some(entry) = w.fds.get_view(fd) else {
+        return (WASI_ERRNO_BADF.to_u16(), 0)
+    }
+    if (entry.rights_base & WASI_RIGHT_FD_WRITE) == 0 {
+        return (WASI_ERRNO_BADF.to_u16(), 0)
+    }
+    (WASI_ERRNO_SUCCESS.to_u16(), 65536)
+}
+
+priv fn fd_kind_filetype(kind: FdKind) -> u8 {
+    match kind {
+        FdKind.Stdin | FdKind.Stdout | FdKind.Stderr => WASI_FILETYPE_CHARACTER_DEVICE
+        FdKind.PreopenDir { .. } | FdKind.Dir { .. } => WASI_FILETYPE_DIRECTORY
+        FdKind.File { .. } => WASI_FILETYPE_REGULAR_FILE
+    }
+}
+
+priv fn ret_errno(errno: u32) -> Vec<Val> {
+    [Val.I32 { v: u32_bits_to_i32(errno) }]
+}
+
+priv fn arg_u32(args: Vec<Val>, idx: u64) -> u32 fails { Trap } {
+    if idx >= args.len() {
+        fail Trap { kind: "type_mismatch", message: "missing WASI i32 argument" }
+    }
+    match args[idx] {
+        Val.I32 { v } => i32_to_u32_bits(v)
+        _ => fail Trap { kind: "type_mismatch", message: "expected i32 WASI argument" }
+    }
+}
+
+priv fn arg_i64(args: Vec<Val>, idx: u64) -> i64 fails { Trap } {
+    if idx >= args.len() {
+        fail Trap { kind: "type_mismatch", message: "missing WASI i64 argument" }
+    }
+    match args[idx] {
+        Val.I64 { v } => v
+        _ => fail Trap { kind: "type_mismatch", message: "expected i64 WASI argument" }
+    }
+}
+
+priv fn arg_u64(args: Vec<Val>, idx: u64) -> u64 fails { Trap } {
+    i64_to_u64_bits(arg_i64(args, idx)?)
+}
+
+priv fn gather_iovecs(mem: LinearMemory, iovs_ptr: u32, iovs_len: u32) -> Vec<u8> fails { Trap } {
+    let out: Vec<u8> = []
+    for i in 0..iovs_len.to_u64() {
+        let entry_addr = iovs_ptr.to_u64() + i * 8
+        let buf_ptr = mem.load_u32(entry_addr)?
+        let buf_len = mem.load_u32(entry_addr + 4)?
+        let slice = mem.read_slice(buf_ptr, buf_len)?
+        for b in slice {
+            out.push(b)
+        }
+    }
+    out
+}
+
+priv fn scatter_iovecs(
+    mut mem: LinearMemory,
+    iovs_ptr: u32,
+    iovs_len: u32,
+    src: Vec<u8>,
+    start_off: u64,
+) -> u64 fails { Trap } {
+    let pos = start_off
+    let total: u64 = 0
+    for i in 0..iovs_len.to_u64() {
+        let entry_addr = iovs_ptr.to_u64() + i * 8
+        let buf_ptr = mem.load_u32(entry_addr)?
+        let buf_len = mem.load_u32(entry_addr + 4)?.to_u64()
+        if buf_len == 0 || pos >= src.len() {
+            continue
+        }
+        let rem = src.len() - pos
+        let take = if buf_len < rem { buf_len } else { rem }
+        let chunk: Vec<u8> = Vec.with_capacity(take)
+        for j in 0..take {
+            chunk.push(src[pos + j])
+        }
+        mem.write_slice(buf_ptr, chunk)?
+        pos += take
+        total += take
+    }
+    total
+}
+
+priv fn write_bytes_at(mut dst: Vec<u8>, offset: u64, src: Vec<u8>) {
+    if offset > dst.len() {
+        dst.resize_u8(offset, 0)
+    }
+    let end = offset + src.len()
+    if end > dst.len() {
+        dst.reserve(end - dst.len())
+    }
+    for i in 0..src.len() {
+        let idx = offset + i
+        if idx < dst.len() {
+            dst[idx] = src[i]
+        } else {
+            dst.push(src[i])
+        }
+    }
+}
+
+priv fn resize_bytes(mut dst: Vec<u8>, new_size: u64) {
+    if new_size < dst.len() {
+        let trimmed: Vec<u8> = Vec.with_capacity(new_size)
+        for i in 0..new_size {
+            trimmed.push(dst[i])
+        }
+        dst.clear()
+        for b in trimmed {
+            dst.push(b)
+        }
+    } else if new_size > dst.len() {
+        dst.resize_u8(new_size, 0)
+    }
+}
+
+priv fn read_guest_path(mem: LinearMemory, ptr: u32, len: u32) -> Result<str, u32> fails { Trap } {
+    let raw = mem.read_slice(ptr, len)?
+    for b in raw {
+        if b == 0 {
+            return .Err(WASI_ERRNO_INVAL)
+        }
+    }
+    try {
+        .Ok(std.text.from_utf8(raw)?)
+    } catch {
+        std.Malformed { .. } => .Err(WASI_ERRNO_INVAL)
+    }
+}
+
+// Normalizes host-configured preopen/file paths into canonical relative VFS keys
+// (e.g. "/" -> "", "." -> "", "/work/a.txt" -> "work/a.txt", "./a//b" -> "a/b").
+priv fn normalize_config_path(raw: str) -> str {
+    let parts = raw.split("/")
+    let stack: Vec<str> = []
+    for seg in parts {
+        if seg.is_empty() || seg == "." {
+            continue
+        }
+        if seg == ".." {
+            if !stack.is_empty() {
+                stack = stack.slice(0, stack.len() - 1)
+            }
+            continue
+        }
+        stack.push(seg.clone())
+    }
+    std.text.join(stack, "/")
+}
+
+// Resolves a guest path relative to a capability directory `base_dir`,
+// strictly rejecting absolute paths and any `..` traversal escaping `base_dir`.
+priv fn resolve_sandbox_path(base_dir: str, rel: str) -> Result<str, u32> {
+    if rel.is_empty() {
+        return .Err(WASI_ERRNO_NOENT)
+    }
+    if rel.starts_with("/") {
+        return .Err(WASI_ERRNO_ACCES)
+    }
+    let parts = rel.split("/")
+    let rel_stack: Vec<str> = []
+    for seg in parts {
+        if seg.is_empty() || seg == "." {
+            continue
+        }
+        if seg == ".." {
+            if rel_stack.is_empty() {
+                return .Err(WASI_ERRNO_ACCES)
+            }
+            rel_stack = rel_stack.slice(0, rel_stack.len() - 1)
+            continue
+        }
+        rel_stack.push(seg.clone())
+    }
+    if base_dir.is_empty() {
+        return .Ok(std.text.join(rel_stack, "/"))
+    }
+    if rel_stack.is_empty() {
+        return .Ok(base_dir.clone())
+    }
+    let suffix = std.text.join(rel_stack, "/")
+    .Ok("${base_dir}/$suffix")
+}
+
+priv fn parent_vfs_path(path: str) -> str {
+    if path.is_empty() {
+        return ""
+    }
+    let parts = path.split("/")
+    if parts.len() <= 1 {
+        return ""
+    }
+    let parent_parts: Vec<str> = []
+    for i in 0..(parts.len() - 1) {
+        parent_parts.push(parts[i].clone())
+    }
+    std.text.join(parent_parts, "/")
+}
+
+priv fn ensure_dir_chain(mut dirs: Map<str, VfsDirEntry>, path: str, mut next_ino: u64, rt: u64) {
+    if !dirs.contains("") {
+        let ino = next_ino
+        next_ino += 1
+        dirs.insert("", VfsDirEntry { ino, atim: rt, mtim: rt, ctim: rt })
+    }
+    if path.is_empty() {
+        return ()
+    }
+    let parts = path.split("/")
+    let cur = ""
+    for seg in parts {
+        if seg.is_empty() { continue }
+        cur = if cur.is_empty() { seg.clone() } else { "$cur/$seg" }
+        if !dirs.contains(cur) {
+            let ino = next_ino
+            next_ino += 1
+            dirs.insert(cur.clone(), VfsDirEntry { ino, atim: rt, mtim: rt, ctim: rt })
+        }
+    }
+}
+
+priv fn checked_seek_offset(base: u64, delta: i64) -> Option<u64> {
+    if delta >= 0 {
+        let d = delta.to_u64()
+        if d > std.u64.MAX - base {
+            return .None
+        }
+        .Some(base + d)
+    } else {
+        // Compute magnitude of negative i64 safely without overflow on i64::MIN
+        let neg_mag: u64 = if delta == -9223372036854775807 - 1 {
+            9223372036854775808
+        } else {
+            (-delta).to_u64()
+        }
+        if neg_mag > base {
+            return .None
+        }
+        .Some(base - neg_mag)
+    }
+}
+
+priv fn write_filestat(
+    mut mem: LinearMemory,
+    buf_ptr: u32,
+    ino: u64,
+    filetype: u8,
+    size: u64,
+    atim: u64,
+    mtim: u64,
+    ctim: u64,
+) -> () fails { Trap } {
+    let base = buf_ptr.to_u64()
+    mem.store_u64(base, 1)?
+    mem.store_u64(base + 8, ino)?
+    mem.store_u8(base + 16, filetype)?
+    for pad in 17..24 {
+        mem.store_u8(base + pad, 0)?
+    }
+    mem.store_u64(base + 24, 1)?
+    mem.store_u64(base + 32, size)?
+    mem.store_u64(base + 40, atim)?
+    mem.store_u64(base + 48, mtim)?
+    mem.store_u64(base + 56, ctim)?
+}
+
+priv fn apply_fst_times(
+    mut atim_out: u64,
+    mut mtim_out: u64,
+    mut ctim_out: u64,
+    atim: u64,
+    mtim: u64,
+    flags: u16,
+    now: u64,
+) {
+    if (flags & WASI_FSTFLAGS_ATIM_NOW) != 0 {
+        atim_out = now
+    } else if (flags & WASI_FSTFLAGS_ATIM) != 0 {
+        atim_out = atim
+    }
+    if (flags & WASI_FSTFLAGS_MTIM_NOW) != 0 {
+        mtim_out = now
+    } else if (flags & WASI_FSTFLAGS_MTIM) != 0 {
+        mtim_out = mtim
+    }
+    ctim_out = now
+}
+
+priv fn write_poll_event(
+    mut mem: LinearMemory,
+    base: u64,
+    userdata: u64,
+    error: u16,
+    ev_type: u8,
+    nbytes: u64,
+    flags: u16,
+) -> () fails { Trap } {
+    mem.store_u64(base, userdata)?
+    mem.store_u16(base + 8, error)?
+    mem.store_u8(base + 10, ev_type)?
+    for pad in 11..16 {
+        mem.store_u8(base + pad, 0)?
+    }
+    mem.store_u64(base + 16, nbytes)?
+    mem.store_u16(base + 24, flags)?
+    for pad in 26..32 {
+        mem.store_u8(base + pad, 0)?
+    }
+}
+
+priv fn saturating_add_u64(a: u64, b: u64) -> u64 {
+    if b > std.u64.MAX - a {
+        std.u64.MAX
+    } else {
+        a + b
+    }
+}
+
+priv fn push_u32_le(mut out: Vec<u8>, v: u32) {
+    out.push((v & 0xFF).to_u8())
+    out.push(((v >> 8) & 0xFF).to_u8())
+    out.push(((v >> 16) & 0xFF).to_u8())
+    out.push(((v >> 24) & 0xFF).to_u8())
+}
+
+priv fn push_u64_le(mut out: Vec<u8>, v: u64) {
+    out.push((v & 0xFF).to_u8())
+    out.push(((v >> 8) & 0xFF).to_u8())
+    out.push(((v >> 16) & 0xFF).to_u8())
+    out.push(((v >> 24) & 0xFF).to_u8())
+    out.push(((v >> 32) & 0xFF).to_u8())
+    out.push(((v >> 40) & 0xFF).to_u8())
+    out.push(((v >> 48) & 0xFF).to_u8())
+    out.push(((v >> 56) & 0xFF).to_u8())
+}
+
+// Deterministic SplitMix64 PRNG (wrapping arithmetic via @overflow(wrap))
+@overflow(wrap)
+priv fn splitmix64_next(mut state: u64) -> u64 {
+    state += 0x9E37_79B9_7F4A_7C15
+    let z = state
+    z = (z ^ (z >> 30)) * 0xBF58_476D_1CE4_E5B9
+    z = (z ^ (z >> 27)) * 0x94D0_49BB_1331_11EB
+    z ^ (z >> 31)
+}
