@@ -1,77 +1,217 @@
-# bloodywasm
+![bloodywasm](docs/assets/bloodywasm-banner.png)
 
-A **pure Blood (`caps: []`) WebAssembly 1.0 runtime** (plus bulk memory & integer SIMD extensions) with **zero `unsafe` blocks** and compile-time proven **zero host syscalls** — compiling from one codebase to both **native binaries (`dist/bloodywasm`)** and **zero-import WebAssembly (`dist/bloodywasm.wasm`)** for deterministic Wasm-in-Wasm execution.
+# bloodywasm v1.0.0
+
+A **pure Blood (`caps: []`) WebAssembly 1.0 + WASI Preview 1 runtime** (plus bulk memory & `v128` SIMD extensions) with **zero `unsafe` blocks** and compile-time proven **zero host syscalls** — compiling from one codebase into:
+
+- **Native CLI (`dist/bloodywasm`)** — drop-in `run` / `validate` / `inspect` runtime with `--dir`, `--env`, `--invoke`, and deterministic `--fuel` metering
+- **Zero-import WebAssembly (`dist/bloodywasm.wasm`)** — deterministic **Wasm-in-Wasm** execution (including **WASI-in-Wasm**) with **0 Wasm imports**
+- **C11 Shared Library (`dist/libbloodywasm.{dylib,so}` + `dist/bloodywasm.h`)** — embeddable native C ABI
+- **Zero-dependency TypeScript/ESM SDK (`sdk/js/`)** — Node 20+/24+, browsers, Deno, and Bun
+
+### Highlights
+
+- **100.0% W3C WebAssembly 1.0 Binary Spec Conformance:** **18,367 / 18,367** official `WebAssembly/spec` (`w3c-1.0`) assertions passing (**0 failed**, **0 skipped cross-module/register**) across all **71 / 71** executed binary spec files.
+- **100.0% Native == Wasm-in-Wasm Parity:** **2,253 / 2,253** spec parity assertions + **21 / 21** 3-way differential V8 checks with **0 mismatches**.
+- **Pure-Blood Virtual WASI Preview 1 (`caps: []`):** Full `wasi_snapshot_preview1` syscall suite with capability-sandboxed virtual FS, deterministic clocks/PRNG, stdin/stdout/stderr capture, and `proc_exit` — running identically in Native CLI and inside `dist/bloodywasm.wasm`.
+- **Dual Wasm³ Inception Verified:** Executes both [`bloodkit.wasm`](parity/inception_bloodkit.mjs) (virtual Bash + VFS) and [`blooddoom.wasm`](parity/inception_blooddoom.mjs) (320×200 RGBA DOOM E1M1 renderer) inside `V8 → dist/bloodywasm.wasm → guest.wasm` with **100% byte-exact output & framebuffer SHA-256 parity**.
+
+---
 
 ## Architecture
 
-| Package | Path | Capabilities | Purpose |
+| Component | Path | Capabilities | Purpose |
 |---|---|---|---|
-| `bloodywasm` | `core/` | `caps: []` | Pure-Blood Wasm runtime core (zero `unsafe`, zero host syscalls) |
-| `bloodywasm.cli` | `cli/` | `caps: [.Stdio, .Env, .Fs]` | Native CLI runner (`--json-stdio`) |
-| `bloodywasm.wasm` | `wasm/` | `caps: []` | Zero-import Wasm build (`@export("bloodywasm_run_json")`) for Wasm-in-Wasm |
-| Parity & Spec Harness | `parity/` | Node 24 V8 | 3-way parity, official `WebAssembly/spec` runner, and `bloodkit.wasm` inception tests |
+| `bloodywasm` | `core/` | `caps: []` | Pure-Blood multi-module `Store`, Wasm 1.0 + SIMD VM, validator, and virtual WASI Preview 1 (zero `unsafe`, zero host syscalls) |
+| `bloodywasm.cli` | `cli/` | `caps: [.Stdio, .Env, .Fs]` | Drop-in native CLI (`run`, `validate`, `inspect`, `--json-stdio`) with host `--dir` VFS sync |
+| `bloodywasm.wasm` | `wasm/` | `caps: []` | Zero-import Wasm build & native C ABI cdylib (`bloodywasm_run_json`, `bloodywasm_abi_version`) |
+| C Embedder Test | `cabi/` | C11 (`clang`) | Native C11 embedder smoke test against `dist/libbloodywasm.{dylib,so}` + `dist/bloodywasm.h` |
+| TypeScript/ESM SDK | `sdk/js/` | Zero deps | Cross-runtime JS/TS SDK wrapping `dist/bloodywasm.wasm` |
+| Parity & Inception | `parity/` | Node 24 V8 | 3-way differential parity, official `WebAssembly/spec` runner, `bloodkit.wasm` & `blooddoom.wasm` Wasm³ inception |
+| Benchmarks | `bench/` | Node 24 / `wasmtime` | Reproducible 4-workload benchmark suite comparing V8, `wasmtime`, Native, and Wasm-in-Wasm |
 
-### Core Modules (`core/src/`, `caps: []`)
+### Core Modules (`core/src/`, strictly `caps: []`, zero `unsafe`)
 
 | Module | Responsibility |
 |---|---|
 | `types.blood` | Wasm 1.0 + bulk-memory + `v128` SIMD IR, bit-exact `Val` (`I32`/`I64`/`F32`/`F64`/`V128`), sections 1–12, `DecodeConfig`, `ValidationError` |
 | `leb128.blood` | Strict canonical LEB128 (`u32`, `i32`, `s33`, `i64`), IEEE-754 `f32`/`f64`/`v128` bit readers, hex codecs |
 | `memory.blood` | Bounds-checked linear memory (`u64` overflow-safe), all 8/16/32/64/128-bit load/store widths, `memory.copy` / `memory.fill` |
-| `num_ops.blood` | All 86 spec-exact pure-Blood `i32`/`i64`/`f32`/`f64` arithmetic, bitwise, NaN-canonicalizing, rounding, and trapping/saturating truncation ops |
+| `num_ops.blood` | Spec-exact pure-Blood `i32`/`i64`/`f32`/`f64` arithmetic, bitwise, NaN-canonicalizing, rounding, and trapping/saturating truncation ops |
 | `decoder.blood` | Strict binary decoder (`strict_wasm1` toggle) validating section ordering, canonical LEB128, UTF-8 names, reserved bytes, and opcodes |
 | `validator.blood` | Complete Wasm 1.0 static module & Appendix A polymorphic operand-stack / control-frame validator (`validate_module`) |
-| `vm.blood` | Iterative explicit-frame stack VM (`Vec<Frame>`), fuel metering, tables/`elem`/`call_indirect`, `br_table`, `start`, multi-value blocks, built-in `spectest` imports, bulk memory & integer SIMD |
-| `api.blood` | JSON API (`run`, `decode`, `validate`, stateful multi-action `session` with `$N`/`*_from_step` step refs and bit-exact `f32`/`f64` values) |
+| `store.blood` | Multi-module `Store` with shared tables/memories/globals, typed import linking, atomic Wasm 1.0 instantiation, built-in `spectest`, and WASI dispatch hook |
+| `vm.blood` | Iterative explicit-frame stack VM (`Vec<Frame>`), fuel metering, cross-module `call`/`call_indirect`, `br_table`, `start`, multi-value blocks, bulk memory & `v128` SIMD |
+| `wasi.blood` | Pure-Blood virtual `wasi_snapshot_preview1` host (stdio, preopens, sandboxed VFS, args/env, deterministic clocks/PRNG, `poll_oneoff`, `proc_exit`) |
+| `api.blood` | Stateless JSON API (`run`, `decode`, `validate`, `session`, multi-module `script`) with bit-exact `f32`/`f64` values and virtual WASI config/outputs |
 
-## Quickstart
+---
+
+## Release Binary Sizes
+
+Built with `./scripts/build.sh --release --emit-c` (`blood build --release --opt z --lto full` on macOS arm64, Blood v0.0.23):
+
+<!-- RELEASE_SIZES_START -->
+| Artifact | Raw | `gzip -9` | `brotli -Z` | Notes |
+|---|---:|---:|---:|---|
+| `dist/bloodywasm` | 567,943 B (554.6 KiB) | 307,769 B (300.6 KiB) | 253,618 B (247.7 KiB) | Native CLI binary |
+| `dist/bloodywasm.wasm` | 537,336 B (524.7 KiB) | 153,786 B (150.2 KiB) | 115,357 B (112.7 KiB) | **0 imports**, pure Wasm-in-Wasm |
+| `dist/libbloodywasm.dylib` | 451,088 B (440.5 KiB) | 231,620 B (226.2 KiB) | 191,508 B (187.0 KiB) | Native C ABI shared library (+ `dist/bloodywasm.h`) |
+<!-- RELEASE_SIZES_END -->
+
+---
+
+## Quickstart & CLI
 
 Requires [Blood](https://blood-lang.org) (`v0.0.23+`), Node 20+ (tested on Node 24), `wasm-ld` (via `scripts/wasm-ld`), and `wasm-tools` (for converting official `WebAssembly/spec` `.wast` suites).
 
 ```sh
 export PATH="$HOME/.blood/bin:$PATH"
 
-# 1. Typecheck, unit tests (native & VM), and lint
+# 1. Typecheck, unit tests, and lint (0 warnings)
 blood check && blood test && blood lint
 
-# 2. Build Native (dist/bloodywasm) and zero-import Wasm-in-Wasm (dist/bloodywasm.wasm)
-./scripts/build.sh
+# 2. Build release Native CLI, zero-import Wasm-in-Wasm, and C ABI shared library + header
+./scripts/build.sh --release --emit-c
 
-# 3. 3-way differential parity (V8 WebAssembly == Native == Wasm-in-Wasm)
-node parity/run.mjs
-
-# 4. Official WebAssembly/spec (w3c-1.0) core test suite + Wasm-in-Wasm parity
-node parity/spec_runner.mjs --strict-wasm1 --parity
-
-# 5. bloodkit.wasm inception integration test (Native + Wasm^3)
-node parity/inception_bloodkit.mjs
+# 3. Drop-in CLI usage
+./dist/bloodywasm --version
+./dist/bloodywasm validate module.wasm --strict-wasm1
+./dist/bloodywasm inspect module.wasm
+./dist/bloodywasm run app.wasm --dir ./work --env MODE=prod --fuel 50000000 -- arg1 arg2
+./dist/bloodywasm run math.wasm --invoke add 20 22
 ```
 
-To regenerate the spec conformance scoreboard below directly from the built binaries:
+### Verification & Test Commands
+
+```sh
+# 3-way differential parity (V8 WebAssembly == Native == Wasm-in-Wasm)
+node parity/run.mjs
+
+# Official WebAssembly/spec (w3c-1.0) core suite + Wasm-in-Wasm parity (100.0%)
+node parity/spec_runner.mjs --strict-wasm1 --parity --fail-on-error
+
+# C ABI embedder smoke test (clang -std=c11 -Wall -Wextra -Werror)
+sh ./cabi/run_smoke.sh
+
+# Zero-dependency JS/TS SDK tests (including WASI-in-Wasm)
+node sdk/js/test.mjs
+
+# Dual Wasm^3 inception suites (bloodkit.wasm + blooddoom.wasm E1M1)
+node parity/inception_bloodkit.mjs
+node parity/inception_blooddoom.mjs
+
+# Reproducible benchmark suite
+node bench/run.mjs --markdown
+```
+
+---
+
+## C ABI Embedding
+
+`./scripts/build.sh --emit-c` (or `--all`) emits `dist/libbloodywasm.{dylib,so}` and a C11 header `dist/bloodywasm.h` exporting `bloodywasm_abi_version` and `bloodywasm_run_json`:
+
+```c
+#include "bloodywasm.h"
+
+blood_thread_enter();
+uint32_t abi = bloodywasm_abi_version(); // 1
+uint8_t out[4096];
+int64_t n = bloodywasm_run_json((const uint8_t *)req_json, strlen(req_json), out, sizeof(out));
+// If n < 0, allocate (-n) bytes and retry; check blood_last_trap_code() == 0.
+blood_thread_leave();
+```
+
+Compile and run the full 6-case C11 smoke test:
+
+```sh
+./scripts/build.sh --release --emit-c
+sh ./cabi/run_smoke.sh
+```
+
+---
+
+## JavaScript / TypeScript ESM SDK (`sdk/js/`)
+
+Zero external npm dependencies, complete `index.d.ts` definitions, automatic linear memory buffer resizing, and lossless IEEE-754 `DataView` value helpers (`Val`):
+
+```js
+import { BloodyWasm, Val } from './sdk/js/index.mjs';
+
+const runtime = await BloodyWasm.load(); // auto-loads dist/bloodywasm.wasm, verifies 0 imports
+
+// 1. Validate & run a guest module
+const check = runtime.validate(guestBytes, { strictWasm1: true });
+const res = runtime.run(guestBytes, 'add', [Val.i32(20), Val.i32(22)], { maxSteps: 1_000_000 });
+console.log(res.results[0].value); // 42
+
+// 2. Stateful instance (globals + linear memory + batch sessions)
+const inst = runtime.instantiate(statefulBytes);
+inst.writeMemory(128, new Uint8Array([10, 20, 30, 40]));
+const [sum] = inst.call('sum_bytes', 128, 4); // 100
+
+// 3. WASI-in-Wasm: run a WASI Preview 1 guest inside dist/bloodywasm.wasm!
+const wasiRes = runtime.run(wasiGuestBytes, '_start', [], {
+  wasi: { enabled: true, args: ['guest.wasm'], env: { RUNTIME: 'bloodywasm' } },
+});
+console.log(wasiRes.stdoutText, wasiRes.exitCode);
+```
+
+See [`sdk/js/README.md`](sdk/js/README.md) for full API docs.
+
+---
+
+## Dual Wasm³ Inception
+
+`bloodywasm` runs real, multi-hundred-KB pure-Blood WebAssembly applications inside **three layers** — `V8 WebAssembly` (oracle), `dist/bloodywasm` (Native), and `V8 → dist/bloodywasm.wasm → guest.wasm` (**Wasm³**) — asserting **100% byte-exact parity**:
+
+1. **Bash + Virtual Filesystem (`parity/inception_bloodkit.mjs`):** Runs [`bloodkit.wasm`](../bloodkit/dist/bloodkit.wasm) (1.51 MiB, 0 imports) across 4 end-to-end Bash/VFS workloads (`vfs-redirect`, `pipeline-head-tail-wc`, `vars-env-test`, `vfs-cp-mv-rm-diff`) through its full memory/JSON ABI (`__wasm_call_ctors` → `blood_alloc` → `mem_write_hex` → `bloodkit_run_json` → `mem_read_hex` → `blood_free`), passing **4/4 Native + 1/1 Wasm³** (100% byte-identical, 312k–1.02M VM steps, 63.6 MiB host Wasm memory).
+2. **DOOM E1M1 Software Renderer (`parity/inception_blooddoom.mjs`):** Runs [`blooddoom.wasm`](../blooddoom/dist/blooddoom.wasm) (301 KB, 0 imports) across 3 E1M1 workloads (`e1m1-spawn-snapshot`, `e1m1-walk-turn-fire`, `e1m1-batch-run-seq`), verifying **byte-exact 320×200 RGBA framebuffer SHA-256 hash parity** and engine status across **V8 == Native == Wasm³** (**3/3 Native + 3/3 Wasm³**, 13.8M–52.9M VM steps, 18.1 MiB host Wasm memory).
+
+---
+
+## Benchmarks
+
+Generated via `node bench/run.mjs --markdown` against `--release --opt z --lto full` builds:
+
+<!-- BENCHMARKS_START -->
+| Workload | Node V8 Wasm (JIT) | `wasmtime` CLI | `bloodywasm` Native | `bloodywasm` Wasm-in-Wasm | VM Steps |
+|---|---:|---:|---:|---:|---:|
+| Recursive Fibonacci `fib(28)` | 1.4 ms | 20.7 ms | 278 ms | 584 ms | 11,313,023 |
+| Linear Memory Copy (64 KiB x 2000 `memory.copy`) | 2.4 ms | 40.4 ms | 178 ms | 196 ms | 574,084 |
+| SHA-256-like Bitwise/Rotr Mix (200,000 rounds) | 0.87 ms | 26.1 ms | 148 ms | 163 ms | 11,600,037 |
+| `bloodkit.wasm` Startup + Bash/VFS JSON Exec (1.51 MiB) | 0.74 ms | n/a (host ABI) | 88.7 ms | 90.0 ms | 461,203 |
+
+> Measured on darwin arm64 (Apple M3 Pro), Node v24.24.0, wasmtime 52.0.0 (78604e5c0 2026-12-21) (median of 3 runs; end-to-end compile/decode + instantiate + execute per invocation).
+<!-- BENCHMARKS_END -->
+
+---
+
+## Spec Conformance Scoreboard
+
+Regenerated directly from the built release binaries via:
 
 ```sh
 node parity/spec_runner.mjs --strict-wasm1 --parity --write-scoreboard README.md
 ```
 
-## Spec Conformance Scoreboard
-
 <!-- SPEC_SCOREBOARD_START -->
 ### Official `WebAssembly/spec` (`w3c-1.0` @ `f750d21dcc`) Core Test Suite
 
-**Overall Binary Conformance:** **18280 / 18290 (99.9%)** across **74 spec files** (10 failed, 77 skipped cross-module/register, 492 WAT text-syntax skipped, 13.45s).
-**Wasm-in-Wasm Parity (Native == `dist/bloodywasm.wasm`):** **2552 / 2552 (100.0%)**
+**Overall Binary Conformance:** **18367 / 18367 (100.0%)** across **74 spec files** (0 failed, 0 skipped cross-module/register, 492 WAT text-syntax skipped, 13.21s).
+**Wasm-in-Wasm Parity (Native == `dist/bloodywasm.wasm`):** **2253 / 2253 (100.0%)**
 
 | Assertion Kind | Passed | Failed | Skipped | Pass % |
 |---|---:|---:|---:|---:|
-| `assert_return` | 15738 | 10 | 45 | 99.9% |
-| `assert_trap` | 449 | 0 | 12 | 100.0% |
+| `assert_return` | 15793 | 0 | 0 | 100.0% |
+| `assert_trap` | 461 | 0 | 0 | 100.0% |
 | `assert_exhaustion` | 15 | 0 | 0 | 100.0% |
 | `assert_invalid` | 989 | 0 | 0 | 100.0% |
 | `assert_malformed` | 662 | 0 | 0 | 100.0% |
 | `assert_unlinkable` | 95 | 0 | 0 | 100.0% |
-| `assert_uninstantiable` | 1 | 0 | 1 | 100.0% |
+| `assert_uninstantiable` | 2 | 0 | 0 | 100.0% |
 | `action` | 42 | 0 | 0 | 100.0% |
-| `module` | 289 | 0 | 19 | 100.0% |
+| `module` | 308 | 0 | 0 | 100.0% |
 
 <details>
 <summary>Per-file breakdown (74 files)</summary>
@@ -94,7 +234,7 @@ node parity/spec_runner.mjs --strict-wasm1 --parity --write-scoreboard README.md
 | `conversions.wast` | 434 | 0 | 0 | 100.0% |
 | `custom.wast` | 10 | 0 | 0 | 100.0% |
 | `data.wast` | 45 | 0 | 0 | 100.0% |
-| `elem.wast` | 43 | 5 | 2 | 89.6% |
+| `elem.wast` | 50 | 0 | 0 | 100.0% |
 | `endianness.wast` | 68 | 0 | 0 | 100.0% |
 | `exports.wast` | 80 | 0 | 0 | 100.0% |
 | `f32.wast` | 2511 | 0 | 0 | 100.0% |
@@ -115,13 +255,13 @@ node parity/spec_runner.mjs --strict-wasm1 --parity --write-scoreboard README.md
 | `i32.wast` | 443 | 0 | 0 | 100.0% |
 | `i64.wast` | 389 | 0 | 0 | 100.0% |
 | `if.wast` | 140 | 0 | 0 | 100.0% |
-| `imports.wast` | 107 | 0 | 17 | 100.0% |
+| `imports.wast` | 124 | 0 | 0 | 100.0% |
 | `inline-module.wast` | 1 | 0 | 0 | 100.0% |
 | `int_exprs.wast` | 89 | 0 | 0 | 100.0% |
 | `int_literals.wast` | 30 | 0 | 0 | 100.0% |
 | `labels.wast` | 28 | 0 | 0 | 100.0% |
 | `left-to-right.wast` | 95 | 0 | 0 | 100.0% |
-| `linking.wast` | 35 | 5 | 58 | 87.5% |
+| `linking.wast` | 98 | 0 | 0 | 100.0% |
 | `load.wast` | 83 | 0 | 0 | 100.0% |
 | `local_get.wast` | 35 | 0 | 0 | 100.0% |
 | `local_set.wast` | 52 | 0 | 0 | 100.0% |
@@ -155,11 +295,3 @@ node parity/spec_runner.mjs --strict-wasm1 --parity --write-scoreboard README.md
 
 </details>
 <!-- SPEC_SCOREBOARD_END -->
-
-## Wasm³ Inception: Running `bloodkit.wasm` Inside `bloodywasm`
-
-[`parity/inception_bloodkit.mjs`](parity/inception_bloodkit.mjs) loads [`bloodkit.wasm`](../bloodkit/dist/bloodkit.wasm) (~1.83 MB pure-Blood virtual Bash + VFS interpreter compiled to WebAssembly with zero imports) and executes 4 end-to-end Bash/VFS workloads (`vfs-redirect`, `pipeline-head-tail-wc`, `vars-env-test`, `vfs-cp-mv-rm-diff`) through its full memory/JSON ABI (`__wasm_call_ctors` → `blood_alloc` → `mem_write_hex` → `bloodkit_run_json` → `mem_read_hex` → `blood_free`) across three layers:
-
-1. **Oracle:** Node 24 V8 `WebAssembly` running `bloodkit.wasm` directly.
-2. **Native (`dist/bloodywasm`):** pure-Blood native VM executing `bloodkit.wasm` (**4/4 byte-for-byte identical** to V8, ~35–61ms per script, 260k–542k VM steps).
-3. **Wasm³ (`V8 → dist/bloodywasm.wasm → bloodkit.wasm`):** V8 executing `bloodywasm.wasm` executing `bloodkit.wasm` executing virtual Bash (**100% byte-for-byte identical** to V8, ~120ms, 260k VM steps, ~75 MiB host Wasm memory).
