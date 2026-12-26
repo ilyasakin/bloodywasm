@@ -1,16 +1,631 @@
 namespace bloodywasm.cli
 
+priv const VERSION_STR: str = "bloodywasm 1.0.0"
+priv const DEFAULT_CLI_FUEL: u64 = 100_000_000
+
+priv struct RunCliOptions {
+    wasm_path: str
+    invoke_fn: Option<str>
+    mounts: Vec<DirMount>
+    env_vars: Vec<str>
+    fuel: u64
+    stdin_path: Option<str>
+    strict_wasm1: bool
+    trailing_args: Vec<str>
+}
+
 pub fn main() -> u8 fails { std.sys.IoError, std.Malformed } {
     provide { std.sys.Host } {
         let args = std.os.args()
-        if args.len() >= 1 && args[0] == "--json-stdio" {
+        if args.is_empty() {
+            print_usage()?
+            return 2
+        }
+        let cmd = args[0]
+        if cmd == "--json-stdio" {
             let input_bytes = std.sys.Stdio.read_all_bytes(std.u64.MAX)?
             let input = input_bytes.to_str()?
             let out = bloodywasm.run_json(input)
-            std.sys.Stdio.write_out(out)?
+            std.sys.Stdio.write_out(std.bytes.of_str(out))?
             return 0
         }
-        std.sys.Stdio.eprintln("usage: bloodywasm --json-stdio")
+        if cmd == "--help" || cmd == "-h" || cmd == "help" {
+            print_usage()?
+            return 0
+        }
+        if cmd == "--version" || cmd == "-V" {
+            std.sys.Stdio.write_out(std.bytes.of_str("$VERSION_STR\n"))?
+            return 0
+        }
+        if cmd == "validate" {
+            return cmd_validate(args.slice(1, args.len()))?
+        }
+        if cmd == "inspect" {
+            return cmd_inspect(args.slice(1, args.len()))?
+        }
+        if cmd == "run" {
+            return cmd_run(args.slice(1, args.len()))?
+        }
+        std.sys.Stdio.eprintln("error: unknown command '$cmd'")
+        print_usage()?
         2
+    }
+}
+
+priv fn print_usage() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let text = "$VERSION_STR — pure-Blood WebAssembly 1.0 + WASI Preview 1 runtime\n"
+    text.push("\n")
+    text.push("USAGE:\n")
+    text.push("  bloodywasm run <file.wasm> [OPTIONS] [--] [ARGS...]\n")
+    text.push("  bloodywasm validate <file.wasm> [--strict-wasm1]\n")
+    text.push("  bloodywasm inspect <file.wasm>\n")
+    text.push("  bloodywasm --json-stdio\n")
+    text.push("  bloodywasm --version | --help\n")
+    text.push("\n")
+    text.push("RUN OPTIONS:\n")
+    text.push("  --invoke <fn>           Invoke exported function <fn> with trailing args\n")
+    text.push("  --dir <host>[::<guest>] Preopen host directory (flushes changes back)\n")
+    text.push("  --env <K=V>             Set WASI environment variable\n")
+    text.push("  --fuel <N>              Instruction step budget (default: 100000000)\n")
+    text.push("  --stdin <file>          Feed file contents to WASI stdin\n")
+    text.push("  --strict-wasm1          Enforce strict WebAssembly 1.0 decode/validation\n")
+    std.sys.Stdio.write_out(std.bytes.of_str(text))?
+}
+
+priv fn cmd_validate(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let wasm_path = ""
+    let strict_wasm1 = false
+    for a in args {
+        if a == "--strict-wasm1" {
+            strict_wasm1 = true
+        } else if a == "--help" || a == "-h" {
+            std.sys.Stdio.write_out(std.bytes.of_str("usage: bloodywasm validate <file.wasm> [--strict-wasm1]\n"))?
+            return 0
+        } else if a.starts_with("-") {
+            std.sys.Stdio.eprintln("error: unknown validate option '$a'")
+            return 2
+        } else if wasm_path.is_empty() {
+            wasm_path = a.clone()
+        } else {
+            std.sys.Stdio.eprintln("error: unexpected extra argument '$a'")
+            return 2
+        }
+    }
+    if wasm_path.is_empty() {
+        std.sys.Stdio.eprintln("error: missing <file.wasm>")
+        return 2
+    }
+    let bytes = try {
+        std.sys.Fs.read(wasm_path)?
+    } catch {
+        std.sys.IoError { path, .. } => {
+            std.sys.Stdio.eprintln("error: failed to read '$path'")
+            return 1
+        }
+    }
+    let module = try {
+        bloodywasm.decode_module_with_config(bytes, bloodywasm.DecodeConfig { strict_wasm1 })?
+    } catch {
+        bloodywasm.DecodeError { message } => {
+            std.sys.Stdio.eprintln("decode error: $message")
+            return 1
+        }
+    }
+    try {
+        bloodywasm.validate_module(module, strict_wasm1)?
+    } catch {
+        bloodywasm.ValidationError { message } => {
+            std.sys.Stdio.eprintln("validation error: $message")
+            return 1
+        }
+    }
+    std.sys.Stdio.write_out(std.bytes.of_str("ok: $wasm_path is valid\n"))?
+    0
+}
+
+priv fn cmd_inspect(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    if args.is_empty() {
+        std.sys.Stdio.eprintln("error: missing <file.wasm>")
+        return 2
+    }
+    if args[0] == "--help" || args[0] == "-h" {
+        std.sys.Stdio.write_out(std.bytes.of_str("usage: bloodywasm inspect <file.wasm>\n"))?
+        return 0
+    }
+    let wasm_path = args[0]
+    let bytes = try {
+        std.sys.Fs.read(wasm_path)?
+    } catch {
+        std.sys.IoError { path, .. } => {
+            std.sys.Stdio.eprintln("error: failed to read '$path'")
+            return 1
+        }
+    }
+    let byte_len = bytes.len()
+    let module = try {
+        bloodywasm.decode_module_with_config(bytes, bloodywasm.DecodeConfig { strict_wasm1: false })?
+    } catch {
+        bloodywasm.DecodeError { message } => {
+            std.sys.Stdio.eprintln("decode error: $message")
+            return 1
+        }
+    }
+
+    let out = "module: $wasm_path (${std.text.show(byte_len)} bytes)\n"
+    out.push("version: 1\n")
+    out.push("types: ${std.text.show(module.types.len())}\n")
+    out.push("imports (${std.text.show(module.imports.len())}):\n")
+    for imp in module.imports {
+        let desc_str = format_import_desc(imp.desc, module.types)
+        out.push("  ${imp.module}.${imp.name} : $desc_str\n")
+    }
+    out.push("functions: ${std.text.show(module.funcs.len())} defined\n")
+    out.push("tables (${std.text.show(module.tables.len())}):\n")
+    for i in 0..module.tables.len() {
+        out.push("  table[${std.text.show(i)}]: funcref ${format_limits(module.tables[i].limits)}\n")
+    }
+    out.push("memories (${std.text.show(module.memories.len())}):\n")
+    for i in 0..module.memories.len() {
+        out.push("  memory[${std.text.show(i)}]: ${format_limits(module.memories[i])} pages\n")
+    }
+    out.push("globals: ${std.text.show(module.globals.len())}\n")
+    match module.start {
+        .Some(idx) => out.push("start: func #${std.text.show(idx)}\n")
+        .None => out.push("start: none\n")
+    }
+    out.push("exports (${std.text.show(module.exports.len())}):\n")
+    for exp in module.exports {
+        let kind_str = match exp.kind {
+            bloodywasm.ExportKind.Func => "func"
+            bloodywasm.ExportKind.Table => "table"
+            bloodywasm.ExportKind.Memory => "memory"
+            bloodywasm.ExportKind.Global => "global"
+        }
+        out.push("  ${exp.name} : $kind_str #${std.text.show(exp.index)}\n")
+    }
+    out.push("segments: ${std.text.show(module.elems.len())} elem, ${std.text.show(module.data.len())} data\n")
+
+    std.sys.Stdio.write_out(std.bytes.of_str(out))?
+    0
+}
+
+priv fn cmd_run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let opts = match parse_run_args(args) {
+        .Ok(o) => o
+        .Err(msg) => {
+            if msg == "HELP" {
+                print_usage()?
+                return 0
+            }
+            std.sys.Stdio.eprintln("error: $msg")
+            return 2
+        }
+    }
+
+    let bytes = try {
+        std.sys.Fs.read(opts.wasm_path)?
+    } catch {
+        std.sys.IoError { path, .. } => {
+            std.sys.Stdio.eprintln("error: failed to read '$path'")
+            return 1
+        }
+    }
+    let module = try {
+        bloodywasm.decode_module_with_config(bytes, bloodywasm.DecodeConfig { strict_wasm1: opts.strict_wasm1 })?
+    } catch {
+        bloodywasm.DecodeError { message } => {
+            std.sys.Stdio.eprintln("decode error: $message")
+            return 1
+        }
+    }
+    try {
+        bloodywasm.validate_module(module, opts.strict_wasm1)?
+    } catch {
+        bloodywasm.ValidationError { message } => {
+            std.sys.Stdio.eprintln("validation error: $message")
+            return 1
+        }
+    }
+
+    let dir_state = try {
+        load_host_dirs(opts.mounts)?
+    } catch {
+        std.sys.IoError { path, .. } => {
+            std.sys.Stdio.eprintln("error: failed to load --dir '$path'")
+            return 1
+        }
+    }
+
+    let stdin_bytes: Vec<u8> = match opts.stdin_path {
+        .Some(sp) => try {
+            std.sys.Fs.read(sp)?
+        } catch {
+            std.sys.IoError { path, .. } => {
+                std.sys.Stdio.eprintln("error: failed to read --stdin '$path'")
+                return 1
+            }
+        }
+        .None => {
+            if !std.sys.Stdio.is_tty(0) && module_imports_wasi_stdin(module) {
+                let raw = try {
+                    std.sys.Stdio.read_all_bytes(16 * 1024 * 1024)?
+                } catch {
+                    std.sys.IoError { .. } => std.bytes.Bytes.new()
+                }
+                std.bytes.Bytes.into_vec(move raw)
+            } else {
+                []
+            }
+        }
+    }
+
+    let wasi_args: Vec<str> = [opts.wasm_path.clone()]
+    if opts.invoke_fn is .None {
+        for ga in opts.trailing_args {
+            wasi_args.push(ga.clone())
+        }
+    }
+
+    let wasi_cfg = bloodywasm.WasiConfig {
+        args: wasi_args
+        env: opts.env_vars.clone()
+        stdin: stdin_bytes
+        preopens: dir_state.preopens.clone()
+        files: dir_state.files.clone()
+    }
+
+    let store = bloodywasm.Store.new_with_wasi(opts.fuel, wasi_cfg)
+    let inst_trap: Option<(str, str)> = try {
+        let _ = store.instantiate(module, "")?
+        .None
+    } catch {
+        bloodywasm.Trap { kind, message } => .Some((kind, message))
+    }
+
+    if inst_trap is .Some((kind, message)) {
+        flush_wasi_io(store, dir_state)?
+        if kind == "proc_exit" {
+            return clamp_exit_code(store.wasi_exit_code())
+        }
+        std.sys.Stdio.eprintln("error: instantiation trap ($kind): $message")
+        return 1
+    }
+
+    match opts.invoke_fn {
+        .Some(fn_name) => {
+            let .Some(sig) = store.export_func_sig("", fn_name) else {
+                std.sys.Stdio.eprintln("error: exported function '$fn_name' not found")
+                return 1
+            }
+            let call_vals = match parse_invoke_vals(sig.params, opts.trailing_args) {
+                .Ok(vs) => vs
+                .Err(msg) => {
+                    std.sys.Stdio.eprintln("error: $msg")
+                    return 2
+                }
+            }
+            let out_res: Result<Vec<bloodywasm.Val>, (str, str)> = try {
+                .Ok(store.invoke("", fn_name, call_vals)?)
+            } catch {
+                bloodywasm.Trap { kind, message } => .Err((kind, message))
+            }
+            flush_wasi_io(store, dir_state)?
+            match out_res {
+                .Ok(vals) => {
+                    for v in vals {
+                        let line = "${format_val(v)}\n"
+                        std.sys.Stdio.write_out(std.bytes.of_str(line))?
+                    }
+                    0
+                }
+                .Err((kind, message)) => {
+                    if kind == "proc_exit" {
+                        return clamp_exit_code(store.wasi_exit_code())
+                    }
+                    std.sys.Stdio.eprintln("error: trap ($kind): $message")
+                    1
+                }
+            }
+        }
+        .None => {
+            if store.export_func_sig("", "_start") is .None {
+                std.sys.Stdio.eprintln("error: module has no '_start' export (use --invoke <fn> to call an export)")
+                return 1
+            }
+            let trap_opt: Option<(str, str)> = try {
+                let _ = store.invoke("", "_start", [])?
+                .None
+            } catch {
+                bloodywasm.Trap { kind, message } => .Some((kind, message))
+            }
+            flush_wasi_io(store, dir_state)?
+            match trap_opt {
+                .None => {
+                    if store.wasi_has_exited() {
+                        clamp_exit_code(store.wasi_exit_code())
+                    } else {
+                        0
+                    }
+                }
+                .Some((kind, message)) => {
+                    if kind == "proc_exit" {
+                        return clamp_exit_code(store.wasi_exit_code())
+                    }
+                    std.sys.Stdio.eprintln("error: trap ($kind): $message")
+                    1
+                }
+            }
+        }
+    }
+}
+
+priv fn flush_wasi_io(
+    store: bloodywasm.Store,
+    dir_state: HostDirState,
+) -> () needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let out_bytes = store.wasi_stdout()
+    if !out_bytes.is_empty() {
+        std.sys.Stdio.write_out(out_bytes)?
+    }
+    let err_bytes = store.wasi_stderr()
+    if !err_bytes.is_empty() {
+        std.sys.Stdio.write_err_bytes(err_bytes)?
+    }
+    flush_host_dirs(dir_state, store.wasi_vfs_snapshot())?
+}
+
+priv fn clamp_exit_code(code: u32) -> u8 {
+    if code == 0 {
+        0
+    } else if code > 255 {
+        1
+    } else {
+        code.to_u8()
+    }
+}
+
+priv fn module_imports_wasi_stdin(module: bloodywasm.Module) -> bool {
+    for imp in module.imports {
+        if imp.module == "wasi_snapshot_preview1" && (imp.name == "fd_read" || imp.name == "poll_oneoff") {
+            return true
+        }
+    }
+    false
+}
+
+priv fn parse_run_args(args: Vec<str>) -> Result<RunCliOptions, str> {
+    let wasm_path = ""
+    let invoke_fn: Option<str> = .None
+    let mounts: Vec<DirMount> = []
+    let env_vars: Vec<str> = []
+    let fuel = DEFAULT_CLI_FUEL
+    let stdin_path: Option<str> = .None
+    let strict_wasm1 = false
+    let trailing_args: Vec<str> = []
+    let after_ddash = false
+
+    let i: u64 = 0
+    while i < args.len() {
+        let a = args[i]
+        if after_ddash {
+            trailing_args.push(a.clone())
+            i += 1
+            continue
+        }
+        if a == "--" {
+            after_ddash = true
+            i += 1
+            continue
+        }
+        if a == "--help" || a == "-h" {
+            return .Err("HELP")
+        }
+        if a == "--strict-wasm1" {
+            strict_wasm1 = true
+            i += 1
+            continue
+        }
+        if a == "--invoke" {
+            if i + 1 >= args.len() { return .Err("--invoke requires a function name") }
+            invoke_fn = .Some(args[i + 1].clone())
+            i += 2
+            continue
+        }
+        if a.starts_with("--invoke=") {
+            invoke_fn = .Some(a[9..a.len()].clone())
+            i += 1
+            continue
+        }
+        if a == "--dir" {
+            if i + 1 >= args.len() { return .Err("--dir requires a directory path") }
+            mounts.push(parse_dir_spec(args[i + 1]))
+            i += 2
+            continue
+        }
+        if a.starts_with("--dir=") {
+            mounts.push(parse_dir_spec(a[6..a.len()].clone()))
+            i += 1
+            continue
+        }
+        if a == "--env" {
+            if i + 1 >= args.len() { return .Err("--env requires KEY=VALUE") }
+            env_vars.push(args[i + 1].clone())
+            i += 2
+            continue
+        }
+        if a.starts_with("--env=") {
+            env_vars.push(a[6..a.len()].clone())
+            i += 1
+            continue
+        }
+        if a == "--fuel" {
+            if i + 1 >= args.len() { return .Err("--fuel requires a positive integer") }
+            fuel = parse_u64_flag(args[i + 1], "--fuel")?
+            i += 2
+            continue
+        }
+        if a.starts_with("--fuel=") {
+            fuel = parse_u64_flag(a[7..a.len()].clone(), "--fuel")?
+            i += 1
+            continue
+        }
+        if a == "--stdin" {
+            if i + 1 >= args.len() { return .Err("--stdin requires a file path") }
+            stdin_path = .Some(args[i + 1].clone())
+            i += 2
+            continue
+        }
+        if a.starts_with("--stdin=") {
+            stdin_path = .Some(a[8..a.len()].clone())
+            i += 1
+            continue
+        }
+        // If we haven't seen wasm_path yet and this looks like an unknown flag, error;
+        // once wasm_path is set (or in --invoke mode with negative numbers like -5), pass as trailing arg!
+        if wasm_path.is_empty() {
+            if a.starts_with("-") {
+                return .Err("unknown option '$a'")
+            }
+            wasm_path = a.clone()
+        } else {
+            trailing_args.push(a.clone())
+        }
+        i += 1
+    }
+
+    if wasm_path.is_empty() {
+        return .Err("missing <file.wasm>")
+    }
+    .Ok(RunCliOptions {
+        wasm_path
+        invoke_fn
+        mounts
+        env_vars
+        fuel
+        stdin_path
+        strict_wasm1
+        trailing_args
+    })
+}
+
+priv fn parse_u64_flag(s: str, flag_name: str) -> Result<u64, str> {
+    try {
+        .Ok(std.num.parse_u64(s)?)
+    } catch {
+        std.Malformed { .. } | std.Overflow { .. } => .Err("invalid $flag_name value: '$s'")
+    }
+}
+
+priv fn parse_invoke_vals(params: Vec<bloodywasm.ValType>, raw: Vec<str>) -> Result<Vec<bloodywasm.Val>, str> {
+    if params.len() != raw.len() {
+        return .Err("expected ${std.text.show(params.len())} argument(s), got ${std.text.show(raw.len())}")
+    }
+    let vals: Vec<bloodywasm.Val> = []
+    for i in 0..params.len() {
+        let s = raw[i]
+        match params[i] {
+            bloodywasm.ValType.I32 => {
+                let bits = parse_int_arg_bits(s)?
+                vals.push(bloodywasm.Val.I32 { v: bloodywasm.u32_bits_to_i32((bits & 0xFFFF_FFFF).to_u32()) })
+            }
+            bloodywasm.ValType.I64 => {
+                let bits = parse_int_arg_bits(s)?
+                vals.push(bloodywasm.Val.I64 { v: bloodywasm.u64_bits_to_i64(bits) })
+            }
+            bloodywasm.ValType.F32 => {
+                let f = try {
+                    std.num.parse_f64(s)?
+                } catch {
+                    std.Malformed { .. } => return .Err("invalid f32 argument: '$s'")
+                }
+                vals.push(bloodywasm.Val.F32 { bits: f.to_f32().to_bits() })
+            }
+            bloodywasm.ValType.F64 => {
+                let f = try {
+                    std.num.parse_f64(s)?
+                } catch {
+                    std.Malformed { .. } => return .Err("invalid f64 argument: '$s'")
+                }
+                vals.push(bloodywasm.Val.F64 { bits: f.to_bits() })
+            }
+            bloodywasm.ValType.V128 => {
+                return .Err("v128 CLI invoke arguments are not supported via --invoke")
+            }
+        }
+    }
+    .Ok(vals)
+}
+
+priv fn parse_int_arg_bits(s: str) -> Result<u64, str> {
+    if s.starts_with("-") {
+        let n = try {
+            std.num.parse_i64(s)?
+        } catch {
+            std.Malformed { .. } | std.Overflow { .. } => return .Err("invalid integer argument: '$s'")
+        }
+        return .Ok(bloodywasm.i64_to_u64_bits(n))
+    }
+    try {
+        .Ok(std.num.parse_u64(s)?)
+    } catch {
+        std.Malformed { .. } | std.Overflow { .. } => .Err("invalid integer argument: '$s'")
+    }
+}
+
+priv fn format_val(v: bloodywasm.Val) -> str {
+    match v {
+        bloodywasm.Val.I32 { v: x } => std.text.show(x)
+        bloodywasm.Val.I64 { v: x } => std.text.show(x)
+        bloodywasm.Val.F32 { bits } => std.text.show(std.f32.from_bits(bits))
+        bloodywasm.Val.F64 { bits } => std.text.show(std.f64.from_bits(bits))
+        bloodywasm.Val.V128 { lo, hi } => "v128(${std.text.show(lo)}:${std.text.show(hi)})"
+    }
+}
+
+priv fn format_val_type(vt: bloodywasm.ValType) -> str {
+    match vt {
+        bloodywasm.ValType.I32 => "i32"
+        bloodywasm.ValType.I64 => "i64"
+        bloodywasm.ValType.F32 => "f32"
+        bloodywasm.ValType.F64 => "f64"
+        bloodywasm.ValType.V128 => "v128"
+    }
+}
+
+priv fn format_func_type(ft: bloodywasm.FuncType) -> str {
+    let ps: Vec<str> = []
+    for p in ft.params {
+        ps.push(format_val_type(p))
+    }
+    let rs: Vec<str> = []
+    for r in ft.results {
+        rs.push(format_val_type(r))
+    }
+    "func(${std.text.join(ps, ", ")}) -> (${std.text.join(rs, ", ")})"
+}
+
+priv fn format_limits(l: bloodywasm.Limits) -> str {
+    match l.max {
+        .Some(mx) => "min=${std.text.show(l.min)}, max=${std.text.show(mx)}"
+        .None => "min=${std.text.show(l.min)}"
+    }
+}
+
+priv fn format_import_desc(desc: bloodywasm.ImportDesc, types: Vec<bloodywasm.FuncType>) -> str {
+    match desc {
+        bloodywasm.ImportDesc.Func { type_idx } => {
+            let ti = type_idx.to_u64()
+            if ti < types.len() {
+                format_func_type(types[ti])
+            } else {
+                "func(type #${std.text.show(type_idx)})"
+            }
+        }
+        bloodywasm.ImportDesc.Table { tt } => "table(funcref, ${format_limits(tt.limits)})"
+        bloodywasm.ImportDesc.Memory { limits } => "memory(${format_limits(limits)})"
+        bloodywasm.ImportDesc.Global { gt } => {
+            let mut_s = if gt.mutable { "mut " } else { "" }
+            "global($mut_s${format_val_type(gt.val_type)})"
+        }
     }
 }

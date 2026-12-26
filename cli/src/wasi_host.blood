@@ -1,0 +1,190 @@
+namespace bloodywasm.cli
+
+pub struct DirMount {
+    host_path: str
+    guest_path: str
+    vfs_prefix: str
+}
+
+pub struct HostDirState {
+    mounts: Vec<DirMount>
+    preopens: Vec<str>
+    files: Vec<bloodywasm.WasiFile>
+    initial: Map<str, Vec<u8>>
+}
+
+pub fn parse_dir_spec(spec: str) -> DirMount {
+    let idx_opt: Option<u64> = try {
+        .Some(spec.find("::")?)
+    } catch {
+        NotFound { .. } => .None
+    }
+    if idx_opt is .Some(pos) {
+        let host_path = spec[0..pos].clone()
+        let guest_path = spec[(pos + 2)..spec.len()].clone()
+        let eff_guest = if guest_path.is_empty() { "." } else { guest_path }
+        let vfs_prefix = normalize_mount_prefix(eff_guest)
+        return DirMount { host_path, guest_path: eff_guest, vfs_prefix }
+    }
+    let eff_guest = if spec.is_empty() { "." } else { spec.clone() }
+    let vfs_prefix = normalize_mount_prefix(eff_guest)
+    DirMount {
+        host_path: spec.clone()
+        guest_path: eff_guest
+        vfs_prefix
+    }
+}
+
+pub fn load_host_dirs(mounts: Vec<DirMount>) -> HostDirState needs { std.sys.Fs } fails { std.sys.IoError } {
+    let preopens: Vec<str> = []
+    let files: Vec<bloodywasm.WasiFile> = []
+    let initial = Map.new<str, Vec<u8>>()
+
+    for m in mounts {
+        preopens.push(m.guest_path.clone())
+        walk_host_dir(m.host_path, m.vfs_prefix, "", mut files, mut initial)?
+    }
+
+    HostDirState {
+        mounts: mounts.clone()
+        preopens
+        files
+        initial
+    }
+}
+
+priv fn walk_host_dir(
+    host_dir: str,
+    vfs_prefix: str,
+    rel_dir: str,
+    mut files: Vec<bloodywasm.WasiFile>,
+    mut initial: Map<str, Vec<u8>>,
+) -> () needs { std.sys.Fs } fails { std.sys.IoError } {
+    let entries = std.sys.Fs.list(host_dir)?
+    for e in entries {
+        if e.name.is_empty() || e.name == "." || e.name == ".." {
+            continue
+        }
+        let child_host = std.path.join(host_dir, e.name)
+        let child_rel = if rel_dir.is_empty() { e.name.clone() } else { "${rel_dir}/${e.name}" }
+        match e.kind {
+            std.sys.FileKind.File => {
+                let data = std.sys.Fs.read(child_host)?
+                let vfs_path = if vfs_prefix.is_empty() {
+                    child_rel
+                } else {
+                    "${vfs_prefix}/$child_rel"
+                }
+                initial.insert(vfs_path.clone(), data.clone())
+                files.push(bloodywasm.WasiFile {
+                    path: vfs_path
+                    data
+                    writable: true
+                })
+            }
+            std.sys.FileKind.Dir => {
+                walk_host_dir(child_host, vfs_prefix, child_rel, mut files, mut initial)?
+            }
+            std.sys.FileKind.Symlink | std.sys.FileKind.Other => {
+                // Skip symlinks and special files to prevent sandbox escape
+            }
+        }
+    }
+}
+
+pub fn flush_host_dirs(
+    state: HostDirState,
+    snapshot: Vec<bloodywasm.WasiFile>,
+) -> () needs { std.sys.Fs } fails { std.sys.IoError } {
+    if state.mounts.is_empty() {
+        return ()
+    }
+    for f in snapshot {
+        // Only flush newly created or modified files
+        if state.initial.get_view(f.path) is .Some(orig) {
+            if orig == f.data {
+                continue
+            }
+        }
+        let matched_opt = match_mount(state.mounts, f.path)
+        let .Some((host_root, rel_path)) = matched_opt else {
+            continue
+        }
+        if !is_safe_rel_path(rel_path) {
+            continue
+        }
+        let target_host = std.path.join(host_root, rel_path)
+        let parent_opt: Option<str> = try {
+            .Some(std.path.parent(target_host)?)
+        } catch {
+            NotFound { .. } => .None
+        }
+        if parent_opt is .Some(parent_dir) {
+            if !parent_dir.is_empty() {
+                std.sys.Fs.make_dir_all(parent_dir)?
+            }
+        }
+        std.sys.Fs.write(target_host, f.data)?
+    }
+}
+
+priv fn match_mount(mounts: Vec<DirMount>, vfs_path: str) -> Option<(str, str)> {
+    let best_idx: i64 = -1
+    let best_len: u64 = 0
+    let best_rel = ""
+
+    for i in 0..mounts.len() {
+        let m = mounts[i]
+        if m.vfs_prefix.is_empty() {
+            if best_idx < 0 {
+                best_idx = i.to_i64()
+                best_len = 0
+                best_rel = vfs_path.clone()
+            }
+        } else {
+            let prefix_slash = "${m.vfs_prefix}/"
+            if vfs_path.starts_with(prefix_slash) {
+                let plen = m.vfs_prefix.len()
+                if best_idx < 0 || plen >= best_len {
+                    best_idx = i.to_i64()
+                    best_len = plen
+                    best_rel = vfs_path[prefix_slash.len()..vfs_path.len()].clone()
+                }
+            }
+        }
+    }
+    if best_idx < 0 || best_rel.is_empty() {
+        return .None
+    }
+    .Some((mounts[best_idx.to_u64()].host_path.clone(), best_rel))
+}
+
+priv fn normalize_mount_prefix(raw: str) -> str {
+    let parts = raw.split("/")
+    let stack: Vec<str> = []
+    for seg in parts {
+        if seg.is_empty() || seg == "." {
+            continue
+        }
+        if seg == ".." {
+            if !stack.is_empty() {
+                stack = stack.slice(0, stack.len() - 1)
+            }
+            continue
+        }
+        stack.push(seg.clone())
+    }
+    std.text.join(stack, "/")
+}
+
+priv fn is_safe_rel_path(rel: str) -> bool {
+    if rel.is_empty() || rel.starts_with("/") {
+        return false
+    }
+    for seg in rel.split("/") {
+        if seg.is_empty() || seg == "." || seg == ".." {
+            return false
+        }
+    }
+    true
+}

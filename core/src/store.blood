@@ -61,6 +61,7 @@ pub struct Store {
     last_instance: Option<u32>
     spectest_inst_idx: u32
     spectest_mem_allocated: bool
+    wasi: Option<WasiState>
     steps: u64
     max_steps: u64
     max_call_depth: u64
@@ -155,9 +156,63 @@ pub fn Store.new(max_steps: u64) -> Store {
         last_instance: .None
         spectest_inst_idx: 0
         spectest_mem_allocated: false
+        wasi: .None
         steps: 0
         max_steps
         max_call_depth: 512
+    }
+}
+
+pub fn Store.new_with_wasi(max_steps: u64, cfg: WasiConfig) -> Store {
+    let store = Store.new(max_steps)
+    store.set_wasi(cfg)
+    store
+}
+
+pub fn Store.set_wasi(mut store: Store, cfg: WasiConfig) {
+    store.wasi = .Some(WasiState.new(cfg))
+}
+
+pub fn Store.has_wasi(store: Store) -> bool {
+    store.wasi is .Some(_)
+}
+
+pub fn Store.wasi_stdout(store: Store) -> Vec<u8> {
+    if store.wasi is .Some(w) { w.stdout_bytes() } else { [] }
+}
+
+pub fn Store.wasi_stderr(store: Store) -> Vec<u8> {
+    if store.wasi is .Some(w) { w.stderr_bytes() } else { [] }
+}
+
+pub fn Store.wasi_has_exited(store: Store) -> bool {
+    if store.wasi is .Some(w) { w.has_exited() } else { false }
+}
+
+pub fn Store.wasi_exit_code(store: Store) -> u32 {
+    if store.wasi is .Some(w) { w.exit_code() } else { 0 }
+}
+
+pub fn Store.wasi_vfs_snapshot(store: Store) -> Vec<WasiFile> {
+    if store.wasi is .Some(w) { w.vfs_snapshot() } else { [] }
+}
+
+pub fn Store.step_count(store: Store) -> u64 {
+    store.steps
+}
+
+pub fn Store.export_func_sig(store: Store, inst_name: str, export_name: str) -> Option<FuncType> {
+    let inst_idx = try {
+        store.resolve_instance(inst_name)?
+    } catch {
+        Trap { .. } => return .None
+    }
+    let .Some(target) = store.instances[inst_idx.to_u64()].exports.lookup(export_name) else {
+        return .None
+    }
+    match target {
+        ExportTarget.Func { addr } => .Some(store.funcs[addr.to_u64()].sig.clone())
+        _ => .None
     }
 }
 
@@ -190,11 +245,38 @@ priv fn add_spectest_global(
 pub fn Store.instantiate(mut store: Store, module: Module, inst_name: str) -> u32 fails { Trap } {
     // 1. Resolve and type-check ALL imports before mutating the store
     let imp_func_addrs: Vec<u32> = []
+    let pending_wasi_funcs: Vec<(u64, str, FuncType)> = []
     let imp_table_addrs: Vec<u32> = []
     let imp_mem_addrs: Vec<u32> = []
     let imp_global_addrs: Vec<u32> = []
 
     for imp in module.imports {
+        let use_builtin_wasi = imp.module == "wasi_snapshot_preview1"
+            && store.wasi is .Some(_)
+            && !store.registered.contains(imp.module)
+        if use_builtin_wasi {
+            match imp.desc {
+                ImportDesc.Func { type_idx } => {
+                    let .Some(wasi_sig) = wasi_import_sig(imp.name) else {
+                        fail Trap { kind: "unlinkable", message: "unknown import: ${imp.module}.${imp.name}" }
+                    }
+                    let ti = type_idx.to_u64()
+                    if ti >= module.types.len() {
+                        fail Trap { kind: "unlinkable", message: "invalid import function type" }
+                    }
+                    if !func_types_equal(module.types[ti], wasi_sig) {
+                        fail Trap { kind: "unlinkable", message: "incompatible import type" }
+                    }
+                    let slot = imp_func_addrs.len()
+                    imp_func_addrs.push(0)
+                    pending_wasi_funcs.push((slot, imp.name.clone(), wasi_sig))
+                    continue
+                }
+                _ => {
+                    fail Trap { kind: "unlinkable", message: "incompatible import type" }
+                }
+            }
+        }
         let .Some(provider_idx) = store.registered.lookup(imp.module) else {
             fail Trap { kind: "unlinkable", message: "unknown import: ${imp.module}.${imp.name}" }
         }
@@ -335,6 +417,15 @@ pub fn Store.instantiate(mut store: Store, module: Module, inst_name: str) -> u3
 
     // 6. All linking & bounds checks passed! Allocate module-defined entities in Store
     let inst_idx = store.instances.len().to_u32()
+
+    for pw in pending_wasi_funcs {
+        let addr = store.funcs.len().to_u32()
+        store.funcs.push(StoreFunc {
+            sig: pw.2.clone()
+            kind: StoreFuncKind.Host { kind: HostFuncKind.Wasi { name: pw.1.clone() } }
+        })
+        imp_func_addrs[pw.0] = addr
+    }
 
     let func_addrs: Vec<u32> = imp_func_addrs
     for local_idx in 0..module.funcs.len() {
