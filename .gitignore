@@ -1,5 +1,6 @@
 .blood/
 dist/
+web/*.wasm
 .DS_Store
 parity/spec/cache/
 parity/spec/json/

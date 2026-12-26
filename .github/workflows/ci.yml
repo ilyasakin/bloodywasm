@@ -35,10 +35,10 @@ jobs:
             shared_lib: dist/libbloodywasm.dylib
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Setup Node.js 24
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "24"
 
@@ -61,24 +61,49 @@ jobs:
 
       - name: Cache Blood toolchain
         id: blood-cache
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ~/.blood
-          key: blood-${{ runner.os }}-${{ runner.arch }}-${{ env.BLOOD_VERSION }}
+          key: blood-${{ runner.os }}-${{ runner.arch }}-${{ env.BLOOD_VERSION }}-tar
 
       - name: Install Blood toolchain
         if: steps.blood-cache.outputs.cache-hit != 'true'
         run: |
-          curl -fsSL https://blood-lang.org/install.sh | sh -s -- --version "${BLOOD_VERSION}"
+          set -euo pipefail
+          VER="${BLOOD_VERSION#v}"
+          case "$RUNNER_OS-$RUNNER_ARCH" in
+            Linux-X64)
+              PLATFORM="linux-x86_64"
+              EXPECTED="22bc7b4896607dfc0d69dab91db54416b94367b81646e77d12054f682866ec9a" ;;
+            macOS-ARM64)
+              PLATFORM="macos-arm64"
+              EXPECTED="f211878a859e2c230a952092a10b07979783afc18d68ab321f4ea927c3e34355" ;;
+            *)
+              echo "Unsupported runner: $RUNNER_OS-$RUNNER_ARCH" >&2
+              exit 1 ;;
+          esac
+          ARCHIVE="$RUNNER_TEMP/blood-${VER}-${PLATFORM}.tar.gz"
+          curl -fsSL --proto '=https' --proto-redir '=https' --output "$ARCHIVE" \
+            "https://github.com/anomalyco/blood/releases/download/${BLOOD_VERSION}/blood-${VER}-${PLATFORM}.tar.gz"
+          ACTUAL="$(openssl dgst -sha256 -r "$ARCHIVE" | awk '{print $1}')"
+          if [ "$ACTUAL" != "$EXPECTED" ]; then
+            echo "Blood archive checksum mismatch: got $ACTUAL expected $EXPECTED" >&2
+            exit 1
+          fi
+          mkdir -p "$HOME/.blood"
+          tar -xzf "$ARCHIVE" -C "$HOME/.blood"
+          rm -f "$ARCHIVE"
 
       - name: Add Blood to PATH
         run: |
-          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
-          "$HOME/.blood/bin/blood" --version
+          BLOOD_BIN="$(find "$HOME/.blood" -maxdepth 3 -type f -name blood -perm -u+x | head -n 1)"
+          test -n "$BLOOD_BIN"
+          dirname "$BLOOD_BIN" >> "$GITHUB_PATH"
+          "$BLOOD_BIN" --version
 
       - name: Cache wasm-tools
         id: wasm-tools-cache
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ~/.local/wasm-tools
           key: wasm-tools-${{ matrix.wasm_tools_target }}-${{ env.WASM_TOOLS_VERSION }}
@@ -159,7 +184,7 @@ jobs:
           node parity/run.mjs
 
       - name: Cache official WebAssembly/spec fixtures
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: parity/spec
           key: wasm-spec-w3c-1.0-${{ matrix.wasm_tools_target }}-${{ env.WASM_TOOLS_VERSION }}
@@ -181,7 +206,7 @@ jobs:
           node --check parity/run.mjs parity/spec_runner.mjs parity/inception_bloodkit.mjs parity/inception_blooddoom.mjs bench/run.mjs
 
       - name: Upload release artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: bloodywasm-${{ matrix.label }}
           path: |
