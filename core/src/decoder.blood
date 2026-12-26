@@ -771,7 +771,10 @@ priv fn decode_simd_op(
 ) -> Op fails { DecodeError } {
     match sub {
         0 => { let (align, offset) = read_memarg(mut c)?; Op.V128Load { align, offset } }
+        7 => { let (align, offset) = read_memarg(mut c)?; Op.V128Load8Splat { align, offset } }
+        8 => { let (align, offset) = read_memarg(mut c)?; Op.V128Load16Splat { align, offset } }
         9 => { let (align, offset) = read_memarg(mut c)?; Op.V128Load32Splat { align, offset } }
+        10 => { let (align, offset) = read_memarg(mut c)?; Op.V128Load64Splat { align, offset } }
         11 => { let (align, offset) = read_memarg(mut c)?; Op.V128Store { align, offset } }
         12 => {
             let bits = c.read_v128_bits()?
@@ -840,6 +843,10 @@ priv fn decode_simd_op(
             let lane = read_lane(mut c, 2)?
             Op.V128Store64Lane { align, offset, lane }
         }
+        92 => {
+            let (align, offset) = read_memarg(mut c)?
+            Op.V128Load32Zero { align, offset }
+        }
         93 => {
             let (align, offset) = read_memarg(mut c)?
             Op.V128Load64Zero { align, offset }
@@ -866,12 +873,18 @@ priv fn decode_simd_op(
         145 => Op.I16x8Sub
         149 => Op.I16x8Mul
         171 => Op.I32x4Shl
+        172 => Op.I32x4ShrS
         173 => Op.I32x4ShrU
         174 => Op.I32x4Add
+        177 => Op.I32x4Sub
         181 => Op.I32x4Mul
         186 => Op.I32x4DotI16x8S
         203 => Op.I64x2Shl
+        204 => Op.I64x2ShrS
+        205 => Op.I64x2ShrU
         206 => Op.I64x2Add
+        209 => Op.I64x2Sub
+        213 => Op.I64x2Mul
         _ => fail DecodeError { message: "unsupported 0xFD SIMD opcode ${std.text.show(sub)}" }
     }
 }

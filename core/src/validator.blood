@@ -774,7 +774,11 @@ priv fn validate_func(f: FuncBody, ctx: ModuleContext) -> () fails { ValidationE
 
             // --- SIMD (0xFD) ---
             Op.V128Load { align, .. } => v.check_load(ctx.memory_count, align, 4, ValType.V128)?
+            Op.V128Load8Splat { align, .. } => v.check_load(ctx.memory_count, align, 0, ValType.V128)?
+            Op.V128Load16Splat { align, .. } => v.check_load(ctx.memory_count, align, 1, ValType.V128)?
             Op.V128Load32Splat { align, .. } => v.check_load(ctx.memory_count, align, 2, ValType.V128)?
+            Op.V128Load64Splat { align, .. } => v.check_load(ctx.memory_count, align, 3, ValType.V128)?
+            Op.V128Load32Zero { align, .. } => v.check_load(ctx.memory_count, align, 2, ValType.V128)?
             Op.V128Load64Zero { align, .. } => v.check_load(ctx.memory_count, align, 3, ValType.V128)?
             Op.V128Load64Lane { align, lane, .. } => {
                 check_mem_align(ctx.memory_count, align, 3)?
@@ -856,7 +860,8 @@ priv fn validate_func(f: FuncBody, ctx: ModuleContext) -> () fails { ValidationE
             }
             Op.I8x16Shl | Op.I8x16ShrS | Op.I8x16ShrU
             | Op.I16x8Shl | Op.I16x8ShrS | Op.I16x8ShrU
-            | Op.I32x4Shl | Op.I32x4ShrU | Op.I64x2Shl => {
+            | Op.I32x4Shl | Op.I32x4ShrS | Op.I32x4ShrU
+            | Op.I64x2Shl | Op.I64x2ShrS | Op.I64x2ShrU => {
                 v.check_binop(ValType.V128, ValType.I32, ValType.V128)?
             }
             Op.I8x16Swizzle
@@ -867,7 +872,8 @@ priv fn validate_func(f: FuncBody, ctx: ModuleContext) -> () fails { ValidationE
             | Op.I8x16Add | Op.I8x16Sub | Op.I8x16SubSatU
             | Op.I8x16MinS | Op.I8x16MinU | Op.I8x16MaxS | Op.I8x16MaxU
             | Op.I16x8Add | Op.I16x8Sub | Op.I16x8Mul
-            | Op.I32x4Add | Op.I32x4Mul | Op.I32x4DotI16x8S | Op.I64x2Add => {
+            | Op.I32x4Add | Op.I32x4Sub | Op.I32x4Mul | Op.I32x4DotI16x8S
+            | Op.I64x2Add | Op.I64x2Sub | Op.I64x2Mul => {
                 v.check_binop(ValType.V128, ValType.V128, ValType.V128)?
             }
         }

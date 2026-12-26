@@ -929,6 +929,22 @@ priv fn Instance.call_func(mut inst: Instance, entry_func_idx: u32, entry_args: 
                     stack.push(Val.V128 { lo: v.lo, hi: v.hi })
                     cur_pc += 1
                 }
+                Op.V128Load8Splat { offset, .. } => {
+                    let addr = pop_mem_addr(mut stack, offset)?
+                    require_mem0(inst)?
+                    let b = inst.memories[0].load_u8(addr)?.to_u64()
+                    let word = b | (b << 8) | (b << 16) | (b << 24) | (b << 32) | (b << 40) | (b << 48) | (b << 56)
+                    stack.push(Val.V128 { lo: word, hi: word })
+                    cur_pc += 1
+                }
+                Op.V128Load16Splat { offset, .. } => {
+                    let addr = pop_mem_addr(mut stack, offset)?
+                    require_mem0(inst)?
+                    let h = inst.memories[0].load_u16(addr)?.to_u64()
+                    let word = h | (h << 16) | (h << 32) | (h << 48)
+                    stack.push(Val.V128 { lo: word, hi: word })
+                    cur_pc += 1
+                }
                 Op.V128Load32Splat { offset, .. } => {
                     let addr = pop_mem_addr(mut stack, offset)?
                     require_mem0(inst)?
@@ -937,11 +953,25 @@ priv fn Instance.call_func(mut inst: Instance, entry_func_idx: u32, entry_args: 
                     stack.push(Val.V128 { lo: word, hi: word })
                     cur_pc += 1
                 }
+                Op.V128Load64Splat { offset, .. } => {
+                    let addr = pop_mem_addr(mut stack, offset)?
+                    require_mem0(inst)?
+                    let w = inst.memories[0].load_u64(addr)?
+                    stack.push(Val.V128 { lo: w, hi: w })
+                    cur_pc += 1
+                }
                 Op.V128Store { offset, .. } => {
                     let v = pop_v128(mut stack)?
                     let addr = pop_mem_addr(mut stack, offset)?
                     require_mem0(inst)?
                     inst.memories[0].store_v128(addr, v)?
+                    cur_pc += 1
+                }
+                Op.V128Load32Zero { offset, .. } => {
+                    let addr = pop_mem_addr(mut stack, offset)?
+                    require_mem0(inst)?
+                    let lo = inst.memories[0].load_u32(addr)?.to_u64()
+                    stack.push(Val.V128 { lo, hi: 0 })
                     cur_pc += 1
                 }
                 Op.V128Load64Zero { offset, .. } => {
@@ -1200,26 +1230,39 @@ priv fn Instance.call_func(mut inst: Instance, entry_func_idx: u32, entry_args: 
                 Op.I32x4Shl => {
                     let sh = i32_to_u32_bits(pop_i32(mut stack)?) & 31
                     let v = pop_v128(mut stack)?
-                    let o = simd_i32x4_shift(v, sh, false)
+                    let o = simd_i32x4_shift(v, sh, 0)
+                    stack.push(Val.V128 { lo: o.lo, hi: o.hi })
+                    cur_pc += 1
+                }
+                Op.I32x4ShrS => {
+                    let sh = i32_to_u32_bits(pop_i32(mut stack)?) & 31
+                    let v = pop_v128(mut stack)?
+                    let o = simd_i32x4_shift(v, sh, 1)
                     stack.push(Val.V128 { lo: o.lo, hi: o.hi })
                     cur_pc += 1
                 }
                 Op.I32x4ShrU => {
                     let sh = i32_to_u32_bits(pop_i32(mut stack)?) & 31
                     let v = pop_v128(mut stack)?
-                    let o = simd_i32x4_shift(v, sh, true)
+                    let o = simd_i32x4_shift(v, sh, 2)
                     stack.push(Val.V128 { lo: o.lo, hi: o.hi })
                     cur_pc += 1
                 }
                 Op.I32x4Add => {
                     let (a, b) = pop2_v128(mut stack)?
-                    let o = simd_i32x4_binop(a, b, false)
+                    let o = simd_i32x4_binop(a, b, 0)
+                    stack.push(Val.V128 { lo: o.lo, hi: o.hi })
+                    cur_pc += 1
+                }
+                Op.I32x4Sub => {
+                    let (a, b) = pop2_v128(mut stack)?
+                    let o = simd_i32x4_binop(a, b, 1)
                     stack.push(Val.V128 { lo: o.lo, hi: o.hi })
                     cur_pc += 1
                 }
                 Op.I32x4Mul => {
                     let (a, b) = pop2_v128(mut stack)?
-                    let o = simd_i32x4_binop(a, b, true)
+                    let o = simd_i32x4_binop(a, b, 2)
                     stack.push(Val.V128 { lo: o.lo, hi: o.hi })
                     cur_pc += 1
                 }
@@ -1235,9 +1278,34 @@ priv fn Instance.call_func(mut inst: Instance, entry_func_idx: u32, entry_args: 
                     stack.push(Val.V128 { lo: wrap_shl_u64(v.lo, sh), hi: wrap_shl_u64(v.hi, sh) })
                     cur_pc += 1
                 }
+                Op.I64x2ShrS => {
+                    let sh = (i32_to_u32_bits(pop_i32(mut stack)?) & 63).to_i64()
+                    let v = pop_v128(mut stack)?
+                    stack.push(Val.V128 {
+                        lo: i64_to_u64_bits(i64_shr_s(u64_bits_to_i64(v.lo), sh))
+                        hi: i64_to_u64_bits(i64_shr_s(u64_bits_to_i64(v.hi), sh))
+                    })
+                    cur_pc += 1
+                }
+                Op.I64x2ShrU => {
+                    let sh = (i32_to_u32_bits(pop_i32(mut stack)?) & 63).to_u64()
+                    let v = pop_v128(mut stack)?
+                    stack.push(Val.V128 { lo: v.lo >> sh, hi: v.hi >> sh })
+                    cur_pc += 1
+                }
                 Op.I64x2Add => {
                     let (a, b) = pop2_v128(mut stack)?
                     stack.push(Val.V128 { lo: wrap_add_u64(a.lo, b.lo), hi: wrap_add_u64(a.hi, b.hi) })
+                    cur_pc += 1
+                }
+                Op.I64x2Sub => {
+                    let (a, b) = pop2_v128(mut stack)?
+                    stack.push(Val.V128 { lo: wrap_sub_u64(a.lo, b.lo), hi: wrap_sub_u64(a.hi, b.hi) })
+                    cur_pc += 1
+                }
+                Op.I64x2Mul => {
+                    let (a, b) = pop2_v128(mut stack)?
+                    stack.push(Val.V128 { lo: wrap_mul_u64(a.lo, b.lo), hi: wrap_mul_u64(a.hi, b.hi) })
                     cur_pc += 1
                 }
             }
@@ -1581,6 +1649,9 @@ priv fn wrap_mul_i64(a: i64, b: i64) -> i64 { a * b }
 priv fn wrap_add_u32(a: u32, b: u32) -> u32 { a + b }
 
 @overflow(wrap)
+priv fn wrap_sub_u32(a: u32, b: u32) -> u32 { a - b }
+
+@overflow(wrap)
 priv fn wrap_mul_u32(a: u32, b: u32) -> u32 { a * b }
 
 @overflow(wrap)
@@ -1588,6 +1659,12 @@ priv fn wrap_shl_u32(a: u32, sh: u32) -> u32 { a << sh }
 
 @overflow(wrap)
 priv fn wrap_add_u64(a: u64, b: u64) -> u64 { a + b }
+
+@overflow(wrap)
+priv fn wrap_sub_u64(a: u64, b: u64) -> u64 { a - b }
+
+@overflow(wrap)
+priv fn wrap_mul_u64(a: u64, b: u64) -> u64 { a * b }
 
 @overflow(wrap)
 priv fn wrap_shl_u64(a: u64, sh: u64) -> u64 { a << sh }
@@ -1833,22 +1910,34 @@ priv fn simd_i32x4_dot_i16x8_s(a: V128Bits, b: V128Bits) -> V128Bits {
     out
 }
 
-priv fn simd_i32x4_shift(v: V128Bits, sh: u32, shr_u: bool) -> V128Bits {
+priv fn simd_i32x4_shift(v: V128Bits, sh: u32, kind: u8) -> V128Bits {
     let out = V128Bits { lo: 0, hi: 0 }
     for i in 0..4 {
         let w = v128_get_u32(v, i.to_u8())
-        let r = if shr_u { w >> sh } else { wrap_shl_u32(w, sh) }
+        let r = if kind == 0 {
+            wrap_shl_u32(w, sh)
+        } else if kind == 1 {
+            i32_to_u32_bits(u32_bits_to_i32(w) >> sh.to_i32())
+        } else {
+            w >> sh
+        }
         out = v128_set_u32(out, i.to_u8(), r)
     }
     out
 }
 
-priv fn simd_i32x4_binop(a: V128Bits, b: V128Bits, is_mul: bool) -> V128Bits {
+priv fn simd_i32x4_binop(a: V128Bits, b: V128Bits, kind: u8) -> V128Bits {
     let out = V128Bits { lo: 0, hi: 0 }
     for i in 0..4 {
         let au = v128_get_u32(a, i.to_u8())
         let bu = v128_get_u32(b, i.to_u8())
-        let r = if is_mul { wrap_mul_u32(au, bu) } else { wrap_add_u32(au, bu) }
+        let r = if kind == 0 {
+            wrap_add_u32(au, bu)
+        } else if kind == 1 {
+            wrap_sub_u32(au, bu)
+        } else {
+            wrap_mul_u32(au, bu)
+        }
         out = v128_set_u32(out, i.to_u8(), r)
     }
     out
