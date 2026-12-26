@@ -1,6 +1,6 @@
 Package {
     name: "bloodywasm.wasm"
-    version: "0.1.0"
+    version: "1.0.0"
     caps: []
     ffi: Ffi {
         symbols: ["bloodywasm_run_json", "bloodywasm_abi_version"]

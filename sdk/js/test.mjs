@@ -61,7 +61,7 @@ function section(id, payload) {
   return [id, ...uleb(payload.length), ...payload];
 }
 
-function buildModule({ types = [], funcs = [], memories = [], globals = [], exports = [], data = [] }) {
+function buildModule({ types = [], imports = [], funcs = [], memories = [], globals = [], exports = [], data = [] }) {
   const bytes = [0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00];
   if (types.length) {
     const p = [...uleb(types.length)];
@@ -69,6 +69,13 @@ function buildModule({ types = [], funcs = [], memories = [], globals = [], expo
       p.push(0x60, ...uleb(t.params.length), ...t.params, ...uleb(t.results.length), ...t.results);
     }
     bytes.push(...section(1, p));
+  }
+  if (imports.length) {
+    const p = [...uleb(imports.length)];
+    for (const imp of imports) {
+      p.push(...strBytes(imp.module), ...strBytes(imp.name), imp.kind ?? 0, ...uleb(imp.type));
+    }
+    bytes.push(...section(2, p));
   }
   if (funcs.length) {
     bytes.push(...section(3, [...uleb(funcs.length), ...funcs.flatMap((f) => uleb(f.type))]));
@@ -195,6 +202,46 @@ const invalidMod = buildModule({
 
 // 4. Malformed binary (corrupt magic bytes)
 const malformedMod = Uint8Array.from([0xde, 0xad, 0xbe, 0xef, 0x01, 0x00, 0x00, 0x00]);
+
+// 5. Minimal WASI Preview 1 guest: writes "hello from WASI^2!\n" via fd_write + proc_exit(7)
+const wasiMsg = [...new TextEncoder().encode('hello from WASI^2!\n')];
+const wasiGuestMod = buildModule({
+  types: [
+    { params: [I32, I32, I32, I32], results: [I32] }, // 0: fd_write
+    { params: [I32], results: [] },                    // 1: proc_exit
+    { params: [], results: [] },                       // 2: _start
+  ],
+  imports: [
+    { module: 'wasi_snapshot_preview1', name: 'fd_write', kind: 0, type: 0 },
+    { module: 'wasi_snapshot_preview1', name: 'proc_exit', kind: 0, type: 1 },
+  ],
+  funcs: [
+    {
+      type: 2,
+      code: [
+        0x41, ...sleb32(1),  // fd = stdout
+        0x41, ...sleb32(0),  // iovs_ptr = 0
+        0x41, ...sleb32(1),  // iovs_len = 1
+        0x41, ...sleb32(64), // nwritten_ptr = 64
+        0x10, 0,             // call fd_write
+        0x1a,                // drop errno
+        0x41, ...sleb32(7),  // exit code = 7
+        0x10, 1,             // call proc_exit
+      ],
+    },
+  ],
+  memories: [{ min: 1 }],
+  exports: [
+    { name: '_start', kind: 0, index: 2 },
+    { name: 'memory', kind: 2, index: 0 },
+  ],
+  data: [
+    // iovec { ptr = 16, len = wasiMsg.length } at offset 0
+    { offset: 0, bytes: [16, 0, 0, 0, wasiMsg.length, 0, 0, 0] },
+    // UTF-8 payload at offset 16
+    { offset: 16, bytes: wasiMsg },
+  ],
+});
 
 let passed = 0;
 async function test(name, fn) {
@@ -348,6 +395,28 @@ async function main() {
     assert.equal(batch.actionResults[2].ok, true);
     assert.equal(batch.actionResults[3].ok, true);
     assert.deepEqual(batch.actionResults[3].data, big);
+  });
+
+  await test('WASI-in-Wasm: executes fd_write + proc_exit inside dist/bloodywasm.wasm', async () => {
+    // Without WASI enabled, WASI imports are strictly rejected (unlinkable).
+    const denied = runtime.run(wasiGuestMod, '_start', []);
+    assert.equal(denied.ok, false);
+    assert.equal(denied.trapKind, 'unlinkable');
+
+    // With WASI enabled, virtual fd_write + proc_exit run cleanly inside Wasm-in-Wasm!
+    const res = runtime.run(wasiGuestMod, '_start', [], {
+      wasi: {
+        enabled: true,
+        args: ['guest.wasm'],
+        env: { RUNTIME: 'bloodywasm' },
+      },
+    });
+    assert.equal(res.ok, true);
+    assert.equal(res.wasiExited, true);
+    assert.equal(res.exitCode, 7);
+    assert.equal(res.stdoutText, 'hello from WASI^2!\n');
+    assert.equal(res.stderrText, '');
+    assert.ok(res.steps > 0);
   });
 
   console.log(`\nSDK tests PASSED (${passed}/${passed})`);
