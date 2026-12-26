@@ -1,3 +1,5 @@
 .blood/
 dist/
 .DS_Store
+parity/spec/cache/
+parity/spec/json/
