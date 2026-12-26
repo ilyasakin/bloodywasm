@@ -1,0 +1,629 @@
+namespace bloodywasm
+
+@derive(Copy, Eq)
+pub enum ExportTarget {
+    Func { addr: u32 }
+    Table { addr: u32 }
+    Memory { addr: u32 }
+    Global { addr: u32 }
+}
+
+pub enum HostFuncKind {
+    SpectestPrint
+    Wasi { name: str }
+}
+
+pub enum StoreFuncKind {
+    Wasm { instance_idx: u32, local_func_idx: u32 }
+    Host { kind: HostFuncKind }
+}
+
+pub struct StoreFunc {
+    sig: FuncType
+    kind: StoreFuncKind
+}
+
+pub struct StoreTable {
+    elems: Vec<Option<u32>>
+    max: Option<u32>
+}
+
+pub struct StoreMemory {
+    mem: LinearMemory
+    max: Option<u32>
+}
+
+@derive(Copy)
+pub struct StoreGlobal {
+    val: Val
+    val_type: ValType
+    mutable: bool
+}
+
+pub struct ModuleInstance {
+    module: Module
+    func_addrs: Vec<u32>
+    table_addrs: Vec<u32>
+    mem_addrs: Vec<u32>
+    global_addrs: Vec<u32>
+    data_segments: Vec<Option<Vec<u8>>>
+    exports: Map<str, ExportTarget>
+}
+
+pub struct Store {
+    funcs: Vec<StoreFunc>
+    tables: Vec<StoreTable>
+    memories: Vec<StoreMemory>
+    globals: Vec<StoreGlobal>
+    instances: Vec<ModuleInstance>
+    registered: Map<str, u32>
+    named: Map<str, u32>
+    last_instance: Option<u32>
+    spectest_inst_idx: u32
+    spectest_mem_allocated: bool
+    steps: u64
+    max_steps: u64
+    max_call_depth: u64
+}
+
+pub struct Instance {
+    store: Store
+    inst_idx: u32
+}
+
+pub fn Store.new(max_steps: u64) -> Store {
+    let funcs: Vec<StoreFunc> = []
+    let tables: Vec<StoreTable> = []
+    let memories: Vec<StoreMemory> = []
+    let globals: Vec<StoreGlobal> = []
+    let exports = Map.new<str, ExportTarget>()
+
+    // Built-in "spectest" host module functions
+    add_spectest_func(mut funcs, mut exports, "print", FuncType { params: [], results: [] })
+    add_spectest_func(mut funcs, mut exports, "print_i32", FuncType { params: [ValType.I32], results: [] })
+    add_spectest_func(mut funcs, mut exports, "print_i64", FuncType { params: [ValType.I64], results: [] })
+    add_spectest_func(mut funcs, mut exports, "print_f32", FuncType { params: [ValType.F32], results: [] })
+    add_spectest_func(mut funcs, mut exports, "print_f64", FuncType { params: [ValType.F64], results: [] })
+    add_spectest_func(
+        mut funcs,
+        mut exports,
+        "print_i32_f32",
+        FuncType { params: [ValType.I32, ValType.F32], results: [] },
+    )
+    add_spectest_func(
+        mut funcs,
+        mut exports,
+        "print_f64_f64",
+        FuncType { params: [ValType.F64, ValType.F64], results: [] },
+    )
+
+    // Built-in "spectest" table: funcref (min 10, max 20)
+    let tbl_addr = tables.len().to_u32()
+    tables.push(StoreTable {
+        elems: Vec.filled<Option<u32>>(10, .None)
+        max: .Some(20)
+    })
+    exports.insert("table", ExportTarget.Table { addr: tbl_addr })
+
+    // Built-in "spectest" globals (immutable)
+    add_spectest_global(mut globals, mut exports, "global_i32", ValType.I32, Val.I32 { v: 666 })
+    add_spectest_global(mut globals, mut exports, "global_i64", ValType.I64, Val.I64 { v: 666 })
+    add_spectest_global(mut globals, mut exports, "global_f32", ValType.F32, Val.F32 { bits: 0x4426_A666 })
+    add_spectest_global(
+        mut globals,
+        mut exports,
+        "global_f64",
+        ValType.F64,
+        Val.F64 { bits: 0x4084_D4CC_CCCC_CCCD },
+    )
+
+    let empty_mod = Module {
+        types: []
+        imports: []
+        funcs: []
+        tables: []
+        memories: []
+        globals: []
+        exports: []
+        start: .None
+        elems: []
+        data: []
+        data_count: .None
+    }
+    let instances: Vec<ModuleInstance> = [
+        ModuleInstance {
+            module: empty_mod
+            func_addrs: []
+            table_addrs: []
+            mem_addrs: []
+            global_addrs: []
+            data_segments: []
+            exports
+        }
+    ]
+    let registered = Map.new<str, u32>()
+    registered.insert("spectest", 0)
+
+    Store {
+        funcs
+        tables
+        memories
+        globals
+        instances
+        registered
+        named: Map.new<str, u32>()
+        last_instance: .None
+        spectest_inst_idx: 0
+        spectest_mem_allocated: false
+        steps: 0
+        max_steps
+        max_call_depth: 512
+    }
+}
+
+priv fn add_spectest_func(
+    mut funcs: Vec<StoreFunc>,
+    mut exports: Map<str, ExportTarget>,
+    name: str,
+    sig: FuncType,
+) {
+    let addr = funcs.len().to_u32()
+    funcs.push(StoreFunc {
+        sig: sig.clone()
+        kind: StoreFuncKind.Host { kind: HostFuncKind.SpectestPrint }
+    })
+    exports.insert(name.clone(), ExportTarget.Func { addr })
+}
+
+priv fn add_spectest_global(
+    mut globals: Vec<StoreGlobal>,
+    mut exports: Map<str, ExportTarget>,
+    name: str,
+    val_type: ValType,
+    val: Val,
+) {
+    let addr = globals.len().to_u32()
+    globals.push(StoreGlobal { val, val_type, mutable: false })
+    exports.insert(name.clone(), ExportTarget.Global { addr })
+}
+
+pub fn Store.instantiate(mut store: Store, module: Module, inst_name: str) -> u32 fails { Trap } {
+    // 1. Resolve and type-check ALL imports before mutating the store
+    let imp_func_addrs: Vec<u32> = []
+    let imp_table_addrs: Vec<u32> = []
+    let imp_mem_addrs: Vec<u32> = []
+    let imp_global_addrs: Vec<u32> = []
+
+    for imp in module.imports {
+        let .Some(provider_idx) = store.registered.lookup(imp.module) else {
+            fail Trap { kind: "unlinkable", message: "unknown import: ${imp.module}.${imp.name}" }
+        }
+        let target_opt = lookup_export_target(mut store, provider_idx, imp.name, imp.desc)?
+        let .Some(target) = target_opt else {
+            fail Trap { kind: "unlinkable", message: "unknown import: ${imp.module}.${imp.name}" }
+        }
+        match imp.desc {
+            ImportDesc.Func { type_idx } => {
+                let ExportTarget.Func { addr } = target else {
+                    fail Trap { kind: "unlinkable", message: "incompatible import type" }
+                }
+                let ti = type_idx.to_u64()
+                if ti >= module.types.len() {
+                    fail Trap { kind: "unlinkable", message: "invalid import function type" }
+                }
+                if !func_types_equal(module.types[ti], store.funcs[addr.to_u64()].sig) {
+                    fail Trap { kind: "unlinkable", message: "incompatible import type" }
+                }
+                imp_func_addrs.push(addr)
+            }
+            ImportDesc.Table { tt } => {
+                let ExportTarget.Table { addr } = target else {
+                    fail Trap { kind: "unlinkable", message: "incompatible import type" }
+                }
+                let tbl = store.tables[addr.to_u64()]
+                let actual_limits = Limits { min: tbl.elems.len().to_u32(), max: tbl.max }
+                if !limits_compatible(tt.limits, actual_limits) {
+                    fail Trap { kind: "unlinkable", message: "incompatible import type" }
+                }
+                imp_table_addrs.push(addr)
+            }
+            ImportDesc.Memory { limits } => {
+                let ExportTarget.Memory { addr } = target else {
+                    fail Trap { kind: "unlinkable", message: "incompatible import type" }
+                }
+                let sm = store.memories[addr.to_u64()]
+                let actual_limits = Limits { min: sm.mem.size_pages(), max: sm.max }
+                if !limits_compatible(limits, actual_limits) {
+                    fail Trap { kind: "unlinkable", message: "incompatible import type" }
+                }
+                imp_mem_addrs.push(addr)
+            }
+            ImportDesc.Global { gt } => {
+                let ExportTarget.Global { addr } = target else {
+                    fail Trap { kind: "unlinkable", message: "incompatible import type" }
+                }
+                let sg = store.globals[addr.to_u64()]
+                if sg.val_type != gt.val_type || sg.mutable != gt.mutable {
+                    fail Trap { kind: "unlinkable", message: "incompatible import type" }
+                }
+                imp_global_addrs.push(addr)
+            }
+        }
+    }
+
+    // 2. Evaluate global initializers (supporting global.get on imported globals)
+    let init_global_vals: Vec<Val> = []
+    for g_addr in imp_global_addrs {
+        init_global_vals.push(store.globals[g_addr.to_u64()].val)
+    }
+    let local_global_vals: Vec<Val> = []
+    for g in module.globals {
+        let val = eval_const_expr(g.init, init_global_vals)?
+        local_global_vals.push(val)
+        init_global_vals.push(val)
+    }
+
+    // 3. Compute effective table & memory sizes and check host limits BEFORE any allocation
+    let table_lens: Vec<u64> = []
+    for t_addr in imp_table_addrs {
+        table_lens.push(store.tables[t_addr.to_u64()].elems.len())
+    }
+    for tt in module.tables {
+        let init_len = tt.limits.min.to_u64()
+        if init_len > 1000000 {
+            fail Trap { kind: "out_of_memory", message: "initial table size exceeds host limit" }
+        }
+        table_lens.push(init_len)
+    }
+
+    let mem_byte_lens: Vec<u64> = []
+    for m_addr in imp_mem_addrs {
+        mem_byte_lens.push(store.memories[m_addr.to_u64()].mem.byte_len())
+    }
+    for ml in module.memories {
+        if ml.min > MAX_HOST_PAGES {
+            fail Trap { kind: "out_of_memory", message: "initial memory exceeds host limit" }
+        }
+        mem_byte_lens.push(ml.min.to_u64() * PAGE_SIZE)
+    }
+
+    // 4. Evaluate and bounds-check ALL active elem segments BEFORE any mutation
+    let elem_offsets: Vec<u64> = []
+    for seg in module.elems {
+        if seg.passive {
+            elem_offsets.push(0)
+            continue
+        }
+        let tidx = seg.table_idx.to_u64()
+        if tidx >= table_lens.len() {
+            fail Trap { kind: "unlinkable", message: "invalid table index in element segment" }
+        }
+        let off_val = eval_const_expr(seg.offset_expr, init_global_vals)?
+        let off = match off_val {
+            Val.I32 { v } => i32_to_u32_bits(v).to_u64()
+            _ => fail Trap { kind: "type_mismatch", message: "element segment offset must be i32" }
+        }
+        let tlen = table_lens[tidx]
+        if seg.func_idxs.len() > tlen || off > tlen - seg.func_idxs.len() {
+            fail Trap { kind: "unlinkable", message: "elements segment does not fit" }
+        }
+        elem_offsets.push(off)
+    }
+
+    // 5. Evaluate and bounds-check ALL active data segments BEFORE any mutation
+    let data_offsets: Vec<u64> = []
+    for seg in module.data {
+        if seg.passive {
+            data_offsets.push(0)
+            continue
+        }
+        let midx = seg.mem_index.to_u64()
+        if midx >= mem_byte_lens.len() {
+            fail Trap { kind: "unlinkable", message: "invalid memory index in data segment" }
+        }
+        let off_val = eval_const_expr(seg.offset_expr, init_global_vals)?
+        let off = match off_val {
+            Val.I32 { v } => i32_to_u32_bits(v).to_u64()
+            _ => fail Trap { kind: "type_mismatch", message: "data segment offset must be i32" }
+        }
+        let mlen = mem_byte_lens[midx]
+        if seg.bytes.len() > mlen || off > mlen - seg.bytes.len() {
+            fail Trap { kind: "unlinkable", message: "data segment does not fit" }
+        }
+        data_offsets.push(off)
+    }
+
+    // 6. All linking & bounds checks passed! Allocate module-defined entities in Store
+    let inst_idx = store.instances.len().to_u32()
+
+    let func_addrs: Vec<u32> = imp_func_addrs
+    for local_idx in 0..module.funcs.len() {
+        let addr = store.funcs.len().to_u32()
+        let sig = module.types[module.funcs[local_idx].type_idx.to_u64()].clone()
+        store.funcs.push(StoreFunc {
+            sig
+            kind: StoreFuncKind.Wasm { instance_idx: inst_idx, local_func_idx: local_idx.to_u32() }
+        })
+        func_addrs.push(addr)
+    }
+
+    let table_addrs: Vec<u32> = imp_table_addrs
+    for tt in module.tables {
+        let addr = store.tables.len().to_u32()
+        store.tables.push(StoreTable {
+            elems: Vec.filled<Option<u32>>(tt.limits.min.to_u64(), .None)
+            max: tt.limits.max
+        })
+        table_addrs.push(addr)
+    }
+
+    let mem_addrs: Vec<u32> = imp_mem_addrs
+    for ml in module.memories {
+        let addr = store.memories.len().to_u32()
+        store.memories.push(StoreMemory {
+            mem: LinearMemory.new(ml.min, ml.max)?
+            max: ml.max
+        })
+        mem_addrs.push(addr)
+    }
+
+    let global_addrs: Vec<u32> = imp_global_addrs
+    for i in 0..module.globals.len() {
+        let g = module.globals[i]
+        let addr = store.globals.len().to_u32()
+        store.globals.push(StoreGlobal {
+            val: local_global_vals[i]
+            val_type: g.val_type
+            mutable: g.mutable
+        })
+        global_addrs.push(addr)
+    }
+
+    let exports = Map.new<str, ExportTarget>()
+    for e in module.exports {
+        let idx = e.index.to_u64()
+        let target = match e.kind {
+            ExportKind.Func => ExportTarget.Func { addr: func_addrs[idx] }
+            ExportKind.Table => ExportTarget.Table { addr: table_addrs[idx] }
+            ExportKind.Memory => ExportTarget.Memory { addr: mem_addrs[idx] }
+            ExportKind.Global => ExportTarget.Global { addr: global_addrs[idx] }
+        }
+        exports.insert(e.name.clone(), target)
+    }
+
+    // 7. Apply active elem writes (writing store-level func_addrs into shared tables)
+    for i in 0..module.elems.len() {
+        let seg = module.elems[i]
+        if seg.passive {
+            continue
+        }
+        let t_addr = table_addrs[seg.table_idx.to_u64()].to_u64()
+        let off = elem_offsets[i]
+        for j in 0..seg.func_idxs.len() {
+            let f_addr = func_addrs[seg.func_idxs[j].to_u64()]
+            store.tables[t_addr].elems[off + j] = .Some(f_addr)
+        }
+    }
+
+    // 8. Apply active data writes & preserve passive segments
+    let data_segments: Vec<Option<Vec<u8>>> = []
+    for i in 0..module.data.len() {
+        let seg = module.data[i]
+        if seg.passive {
+            data_segments.push(.Some(seg.bytes.clone()))
+        } else {
+            let m_addr = mem_addrs[seg.mem_index.to_u64()].to_u64()
+            let off = data_offsets[i]
+            store.memories[m_addr].mem.init_bytes(off.to_u32(), seg.bytes)?
+            data_segments.push(.None)
+        }
+    }
+
+    let start_opt = module.start
+    store.instances.push(ModuleInstance {
+        module: module.clone()
+        func_addrs
+        table_addrs
+        mem_addrs
+        global_addrs
+        data_segments
+        exports
+    })
+
+    // 9. Run start function if present (writes prior to start remain visible if start traps)
+    if start_opt is .Some(start_idx) {
+        let start_addr = store.instances[inst_idx.to_u64()].func_addrs[start_idx.to_u64()]
+        let _ = store.call_func_addr(start_addr, inst_idx, [])?
+    }
+
+    store.last_instance = .Some(inst_idx)
+    if inst_name != "" {
+        store.named.insert(inst_name.clone(), inst_idx)
+    }
+    inst_idx
+}
+
+priv fn lookup_export_target(
+    mut store: Store,
+    provider_idx: u32,
+    export_name: str,
+    desc: ImportDesc,
+) -> Option<ExportTarget> fails { Trap } {
+    if provider_idx == store.spectest_inst_idx && export_name == "memory" && !store.spectest_mem_allocated {
+        // Lazily allocate spectest's 1-page memory only when a module actually imports it
+        match desc {
+            ImportDesc.Memory { limits } => {
+                let host_limits = Limits { min: 1, max: .Some(2) }
+                if !limits_compatible(limits, host_limits) {
+                    fail Trap { kind: "unlinkable", message: "incompatible import type" }
+                }
+                let m_addr = store.memories.len().to_u32()
+                store.memories.push(StoreMemory {
+                    mem: LinearMemory.new(1, .Some(2))?
+                    max: .Some(2)
+                })
+                let tgt = ExportTarget.Memory { addr: m_addr }
+                store.instances[provider_idx.to_u64()].exports.insert("memory", tgt)
+                store.spectest_mem_allocated = true
+                return .Some(tgt)
+            }
+            _ => {
+                fail Trap { kind: "unlinkable", message: "incompatible import type" }
+            }
+        }
+    }
+    store.instances[provider_idx.to_u64()].exports.lookup(export_name)
+}
+
+pub fn Store.register(mut store: Store, as_name: str, inst_name: str) -> () fails { Trap } {
+    let idx = store.resolve_instance(inst_name)?
+    store.registered.insert(as_name.clone(), idx)
+}
+
+pub fn Store.resolve_instance(store: Store, inst_name: str) -> u32 fails { Trap } {
+    if inst_name != "" {
+        let .Some(idx) = store.named.lookup(inst_name) else {
+            fail Trap { kind: "missing_module", message: "unknown module instance: $inst_name" }
+        }
+        return idx
+    }
+    let .Some(idx) = store.last_instance else {
+        fail Trap { kind: "missing_module", message: "no active module instance" }
+    }
+    idx
+}
+
+pub fn Store.invoke(
+    mut store: Store,
+    inst_name: str,
+    export_name: str,
+    args: Vec<Val>,
+) -> Vec<Val> fails { Trap } {
+    let inst_idx = store.resolve_instance(inst_name)?
+    let .Some(target) = store.instances[inst_idx.to_u64()].exports.lookup(export_name) else {
+        fail Trap { kind: "missing_export", message: "export not found: $export_name" }
+    }
+    let ExportTarget.Func { addr } = target else {
+        fail Trap { kind: "missing_export", message: "export is not a function: $export_name" }
+    }
+    store.call_func_addr(addr, inst_idx, args)?
+}
+
+pub fn Store.get_global(store: Store, inst_name: str, export_name: str) -> Val fails { Trap } {
+    let inst_idx = store.resolve_instance(inst_name)?
+    let .Some(target) = store.instances[inst_idx.to_u64()].exports.lookup(export_name) else {
+        fail Trap { kind: "missing_export", message: "global export not found: $export_name" }
+    }
+    let ExportTarget.Global { addr } = target else {
+        fail Trap { kind: "missing_export", message: "export is not a global: $export_name" }
+    }
+    store.globals[addr.to_u64()].val
+}
+
+pub fn Store.mem_write(
+    mut store: Store,
+    inst_name: str,
+    addr: u32,
+    bytes: Vec<u8>,
+) -> () fails { Trap } {
+    let inst_idx = store.resolve_instance(inst_name)?
+    if store.instances[inst_idx.to_u64()].mem_addrs.is_empty() {
+        fail Trap { kind: "out_of_bounds_memory", message: "no linear memory" }
+    }
+    let m_addr = store.instances[inst_idx.to_u64()].mem_addrs[0].to_u64()
+    store.memories[m_addr].mem.write_slice(addr, bytes)?
+}
+
+pub fn Store.mem_read(
+    store: Store,
+    inst_name: str,
+    addr: u32,
+    len: u32,
+) -> Vec<u8> fails { Trap } {
+    let inst_idx = store.resolve_instance(inst_name)?
+    if store.instances[inst_idx.to_u64()].mem_addrs.is_empty() {
+        fail Trap { kind: "out_of_bounds_memory", message: "no linear memory" }
+    }
+    let m_addr = store.instances[inst_idx.to_u64()].mem_addrs[0].to_u64()
+    store.memories[m_addr].mem.read_slice(addr, len)?
+}
+
+// --- Backward-compatible single-instance wrapper over Store ---
+
+pub fn Instance.instantiate(module: Module, max_steps: u64) -> Instance fails { Trap } {
+    let store = Store.new(max_steps)
+    let inst_idx = store.instantiate(module, "")?
+    Instance { store, inst_idx }
+}
+
+pub fn Instance.invoke(mut inst: Instance, export_name: str, args: Vec<Val>) -> Vec<Val> fails { Trap } {
+    let .Some(target) = inst.store.instances[inst.inst_idx.to_u64()].exports.lookup(export_name) else {
+        fail Trap { kind: "missing_export", message: "export not found: $export_name" }
+    }
+    let ExportTarget.Func { addr } = target else {
+        fail Trap { kind: "missing_export", message: "export is not a function: $export_name" }
+    }
+    inst.store.call_func_addr(addr, inst.inst_idx, args)?
+}
+
+pub fn Instance.get_global(inst: Instance, export_name: str) -> Val fails { Trap } {
+    let .Some(target) = inst.store.instances[inst.inst_idx.to_u64()].exports.lookup(export_name) else {
+        fail Trap { kind: "missing_export", message: "global export not found: $export_name" }
+    }
+    let ExportTarget.Global { addr } = target else {
+        fail Trap { kind: "missing_export", message: "export is not a global: $export_name" }
+    }
+    inst.store.globals[addr.to_u64()].val
+}
+
+// --- Shared Linking Helpers ---
+
+priv fn eval_const_expr(ops: Vec<Op>, globals: Vec<Val>) -> Val fails { Trap } {
+    if ops.is_empty() {
+        fail Trap { kind: "type_mismatch", message: "empty constant expression" }
+    }
+    match ops[0] {
+        Op.I32Const { v } => Val.I32 { v }
+        Op.I64Const { v } => Val.I64 { v }
+        Op.F32Const { bits } => Val.F32 { bits }
+        Op.F64Const { bits } => Val.F64 { bits }
+        Op.GlobalGet { idx } => {
+            let gi = idx.to_u64()
+            if gi >= globals.len() {
+                fail Trap { kind: "invalid_global", message: "global index out of bounds in const expr" }
+            }
+            globals[gi]
+        }
+        _ => fail Trap { kind: "type_mismatch", message: "unsupported constant expression" }
+    }
+}
+
+priv fn limits_compatible(req: Limits, actual: Limits) -> bool {
+    if actual.min < req.min {
+        return false
+    }
+    match req.max {
+        .None => true
+        .Some(req_max) => match actual.max {
+            .None => false
+            .Some(act_max) => act_max <= req_max
+        }
+    }
+}
+
+priv fn func_types_equal(a: FuncType, b: FuncType) -> bool {
+    if a.params.len() != b.params.len() || a.results.len() != b.results.len() {
+        return false
+    }
+    for i in 0..a.params.len() {
+        if a.params[i] != b.params[i] {
+            return false
+        }
+    }
+    for i in 0..a.results.len() {
+        if a.results[i] != b.results[i] {
+            return false
+        }
+    }
+    true
+}

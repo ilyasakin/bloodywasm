@@ -234,3 +234,90 @@ test "simd i8x16 splat add bitmask" {
     assert r.results.len() == 1
     assert r.results[0].value == "65535"
 }
+
+test "simd f64x2 splat/lane and v128 lane load/store" {
+    let hex = "0061736d01000000010b0260027c7c017c6000017f030302000105030100010718020966363478325f6f70730000086c616e655f6d656d00010a4a020e002000fd142001fd2201fd21010b3901017b410041c4e688890136020041004100fd11fd56020002210041102000fd5901000441202000fd5a02000241102f01004120280200730b000d046e616d650206010101000176"
+    // f64 1.0 = 0x3ff0000000000000 (4607182418800017408), f64 -2.5 = 0xc004000000000000 (13836184452241620992)
+    let r = run(RunRequest {
+        wasm_hex: hex
+        mode: "session"
+        actions: [
+            SessionAction {
+                op: "invoke"
+                export: "f64x2_ops"
+                args: [
+                    JsonVal { kind: "f64", value: "4607182418800017408" }
+                    JsonVal { kind: "f64", value: "13836184452241620992" }
+                ]
+            }
+            SessionAction { op: "invoke", export: "lane_mem" }
+        ]
+    })
+    assert r.ok
+    assert r.action_results.len() == 2
+    assert r.action_results[0].ok
+    assert r.action_results[0].results[0].kind == "f64"
+    assert r.action_results[0].results[0].value == "13836184452241620992"
+    assert r.action_results[1].ok
+    // 0x3344 ^ 0x11223344 = 0x11220000 = 287440896
+    assert r.action_results[1].results[0].value == "287440896"
+}
+
+test "multi-module store linking, atomicity, and start trap visibility" {
+    let m_prov = "0061736d01000000010a026000017f60017f017f030504000001000404017000020504010101020606017f01410a0b072c060374626c0100036d656d020001670300056765745f6700010863616c6c5f74626c0002056c6f61643000030907010041000b01000a1c04050041e4000b040023000b070020001100000b070041002d00000b0012046e616d6501050100026630040401000174"
+    let m_cons = "0061736d010000000105016000017f0225030470726f760374626c017000020470726f76036d656d020101020470726f760167037f01030302000007090105696e635f6700010907010041010b01000a1302050041de010b0b00230041056a240023000b0b07010041000b012a0012046e616d6501050100026631040401000174"
+    let m_atomic_fail = "0061736d010000000105016000017f021b020470726f760374626c017000020470726f76036d656d02010102030201000907010041000b01000a0701050041e7070b0b090100418080040b01780015046e616d650108010005665f626164040401000174"
+    let m_start_trap = "0061736d01000000010401600000020e010470726f76036d656d02010102030201000801000a05010300000b0b07010041000b017f000e046e616d650107010004626f6f6d"
+    let m_bad_limits = "0061736d01000000020e010470726f76036d656d02010101"
+
+    let r = run(RunRequest {
+        mode: "script"
+        strict_wasm1: true
+        actions: [
+            // 0: instantiate provider as "P"
+            SessionAction { op: "instantiate", wasm_hex: m_prov, module_name: "P" }
+            // 1: register "P" as "prov"
+            SessionAction { op: "register", module_name: "P", as_name: "prov" }
+            // 2: instantiate consumer as "C" (mutates shared table[1] and mem[0]=42)
+            SessionAction { op: "instantiate", wasm_hex: m_cons, module_name: "C" }
+            // 3: C.inc_g() -> 15
+            SessionAction { op: "invoke", module_name: "C", export: "inc_g" }
+            // 4: P.get_g() -> 15 (shared mutable global!)
+            SessionAction { op: "invoke", module_name: "P", export: "get_g" }
+            // 5: P.call_tbl(1) -> 222 (cross-module call_indirect into C!)
+            SessionAction { op: "invoke", module_name: "P", export: "call_tbl", args: [JsonVal { kind: "i32", value: "1" }] }
+            // 6: P.load0() -> 42 (shared memory data segment from C!)
+            SessionAction { op: "invoke", module_name: "P", export: "load0" }
+            // 7: incompatible limits -> unlinkable
+            SessionAction { op: "instantiate", wasm_hex: m_bad_limits }
+            // 8: atomic failure (in-bounds elem + OOB data) -> unlinkable, must NOT clobber tbl[0]
+            SessionAction { op: "instantiate", wasm_hex: m_atomic_fail }
+            // 9: P.call_tbl(0) -> still 100 (NOT 999!)
+            SessionAction { op: "invoke", module_name: "P", export: "call_tbl", args: [JsonVal { kind: "i32", value: "0" }] }
+            // 10: start traps after data write -> trap unreachable, data write stays visible!
+            SessionAction { op: "instantiate", wasm_hex: m_start_trap }
+            // 11: P.load0() -> 127 (0x7f written before start trapped!)
+            SessionAction { op: "invoke", module_name: "P", export: "load0" }
+        ]
+    })
+    assert r.ok
+    assert r.action_results.len() == 12
+    assert r.action_results[0].ok
+    assert r.action_results[1].ok
+    assert r.action_results[2].ok
+    assert r.action_results[3].ok && r.action_results[3].results[0].value == "15"
+    assert r.action_results[4].ok && r.action_results[4].results[0].value == "15"
+    assert r.action_results[5].ok && r.action_results[5].results[0].value == "222"
+    assert r.action_results[6].ok && r.action_results[6].results[0].value == "42"
+    assert !r.action_results[7].ok && r.action_results[7].trap_kind == "unlinkable"
+    assert !r.action_results[8].ok && r.action_results[8].trap_kind == "unlinkable"
+    assert r.action_results[9].ok && r.action_results[9].results[0].value == "100"
+    assert !r.action_results[10].ok && r.action_results[10].trap_kind == "unreachable"
+    assert r.action_results[11].ok && r.action_results[11].results[0].value == "127"
+}
+
+test "run_json accepts reserved wasi config schema" {
+    let raw = "{\"wasm_hex\":\"0061736d01000000\",\"mode\":\"validate\",\"wasi\":{\"enabled\":true,\"args\":[\"prog\"],\"env\":[\"K=V\"],\"stdin_hex\":\"\",\"preopens\":[\"/\"],\"files\":[{\"path\":\"a.txt\",\"data_hex\":\"6869\",\"writable\":true}]}}"
+    let resp_str = run_json(raw)
+    assert resp_str.contains("\"ok\":true")
+}

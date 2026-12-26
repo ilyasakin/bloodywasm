@@ -338,6 +338,8 @@ pub enum Op {
     I16x8Splat
     I32x4Splat
     I64x2Splat
+    F32x4Splat
+    F64x2Splat
     I8x16ExtractLaneS { lane: u8 }
     I8x16ExtractLaneU { lane: u8 }
     I8x16ReplaceLane { lane: u8 }
@@ -348,6 +350,10 @@ pub enum Op {
     I32x4ReplaceLane { lane: u8 }
     I64x2ExtractLane { lane: u8 }
     I64x2ReplaceLane { lane: u8 }
+    F32x4ExtractLane { lane: u8 }
+    F32x4ReplaceLane { lane: u8 }
+    F64x2ExtractLane { lane: u8 }
+    F64x2ReplaceLane { lane: u8 }
     I8x16Eq
     I8x16Ne
     I8x16LtS
@@ -365,18 +371,29 @@ pub enum Op {
     V128Xor
     V128Bitselect
     V128AnyTrue
+    V128Load8Lane { align: u32, offset: u32, lane: u8 }
+    V128Load16Lane { align: u32, offset: u32, lane: u8 }
+    V128Load32Lane { align: u32, offset: u32, lane: u8 }
     V128Load64Lane { align: u32, offset: u32, lane: u8 }
+    V128Store8Lane { align: u32, offset: u32, lane: u8 }
+    V128Store16Lane { align: u32, offset: u32, lane: u8 }
+    V128Store32Lane { align: u32, offset: u32, lane: u8 }
     V128Store64Lane { align: u32, offset: u32, lane: u8 }
     V128Load32Zero { align: u32, offset: u32 }
     V128Load64Zero { align: u32, offset: u32 }
     I8x16Neg
     I8x16AllTrue
     I8x16Bitmask
+    I8x16NarrowI16x8S
+    I8x16NarrowI16x8U
     I8x16Shl
     I8x16ShrS
     I8x16ShrU
     I8x16Add
+    I8x16AddSatS
+    I8x16AddSatU
     I8x16Sub
+    I8x16SubSatS
     I8x16SubSatU
     I8x16MinS
     I8x16MinU

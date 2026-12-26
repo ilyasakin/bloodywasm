@@ -780,6 +780,33 @@ priv fn validate_func(f: FuncBody, ctx: ModuleContext) -> () fails { ValidationE
             Op.V128Load64Splat { align, .. } => v.check_load(ctx.memory_count, align, 3, ValType.V128)?
             Op.V128Load32Zero { align, .. } => v.check_load(ctx.memory_count, align, 2, ValType.V128)?
             Op.V128Load64Zero { align, .. } => v.check_load(ctx.memory_count, align, 3, ValType.V128)?
+            Op.V128Load8Lane { align, lane, .. } => {
+                check_mem_align(ctx.memory_count, align, 0)?
+                if lane >= 16 {
+                    fail ValidationError { message: "invalid lane index" }
+                }
+                let _ = v.pop_val_expect(.Some(ValType.V128))?
+                let _ = v.pop_val_expect(.Some(ValType.I32))?
+                v.push_val(.Some(ValType.V128))
+            }
+            Op.V128Load16Lane { align, lane, .. } => {
+                check_mem_align(ctx.memory_count, align, 1)?
+                if lane >= 8 {
+                    fail ValidationError { message: "invalid lane index" }
+                }
+                let _ = v.pop_val_expect(.Some(ValType.V128))?
+                let _ = v.pop_val_expect(.Some(ValType.I32))?
+                v.push_val(.Some(ValType.V128))
+            }
+            Op.V128Load32Lane { align, lane, .. } => {
+                check_mem_align(ctx.memory_count, align, 2)?
+                if lane >= 4 {
+                    fail ValidationError { message: "invalid lane index" }
+                }
+                let _ = v.pop_val_expect(.Some(ValType.V128))?
+                let _ = v.pop_val_expect(.Some(ValType.I32))?
+                v.push_val(.Some(ValType.V128))
+            }
             Op.V128Load64Lane { align, lane, .. } => {
                 check_mem_align(ctx.memory_count, align, 3)?
                 if lane >= 2 {
@@ -790,6 +817,30 @@ priv fn validate_func(f: FuncBody, ctx: ModuleContext) -> () fails { ValidationE
                 v.push_val(.Some(ValType.V128))
             }
             Op.V128Store { align, .. } => v.check_store(ctx.memory_count, align, 4, ValType.V128)?
+            Op.V128Store8Lane { align, lane, .. } => {
+                check_mem_align(ctx.memory_count, align, 0)?
+                if lane >= 16 {
+                    fail ValidationError { message: "invalid lane index" }
+                }
+                let _ = v.pop_val_expect(.Some(ValType.V128))?
+                let _ = v.pop_val_expect(.Some(ValType.I32))?
+            }
+            Op.V128Store16Lane { align, lane, .. } => {
+                check_mem_align(ctx.memory_count, align, 1)?
+                if lane >= 8 {
+                    fail ValidationError { message: "invalid lane index" }
+                }
+                let _ = v.pop_val_expect(.Some(ValType.V128))?
+                let _ = v.pop_val_expect(.Some(ValType.I32))?
+            }
+            Op.V128Store32Lane { align, lane, .. } => {
+                check_mem_align(ctx.memory_count, align, 2)?
+                if lane >= 4 {
+                    fail ValidationError { message: "invalid lane index" }
+                }
+                let _ = v.pop_val_expect(.Some(ValType.V128))?
+                let _ = v.pop_val_expect(.Some(ValType.I32))?
+            }
             Op.V128Store64Lane { align, lane, .. } => {
                 check_mem_align(ctx.memory_count, align, 3)?
                 if lane >= 2 {
@@ -814,6 +865,8 @@ priv fn validate_func(f: FuncBody, ctx: ModuleContext) -> () fails { ValidationE
                 v.check_unop(ValType.I32, ValType.V128)?
             }
             Op.I64x2Splat => v.check_unop(ValType.I64, ValType.V128)?
+            Op.F32x4Splat => v.check_unop(ValType.F32, ValType.V128)?
+            Op.F64x2Splat => v.check_unop(ValType.F64, ValType.V128)?
             Op.I8x16ExtractLaneS { lane } | Op.I8x16ExtractLaneU { lane } => {
                 if lane >= 16 { fail ValidationError { message: "invalid lane index" } }
                 v.check_unop(ValType.V128, ValType.I32)?
@@ -846,6 +899,22 @@ priv fn validate_func(f: FuncBody, ctx: ModuleContext) -> () fails { ValidationE
                 if lane >= 2 { fail ValidationError { message: "invalid lane index" } }
                 v.check_binop(ValType.V128, ValType.I64, ValType.V128)?
             }
+            Op.F32x4ExtractLane { lane } => {
+                if lane >= 4 { fail ValidationError { message: "invalid lane index" } }
+                v.check_unop(ValType.V128, ValType.F32)?
+            }
+            Op.F32x4ReplaceLane { lane } => {
+                if lane >= 4 { fail ValidationError { message: "invalid lane index" } }
+                v.check_binop(ValType.V128, ValType.F32, ValType.V128)?
+            }
+            Op.F64x2ExtractLane { lane } => {
+                if lane >= 2 { fail ValidationError { message: "invalid lane index" } }
+                v.check_unop(ValType.V128, ValType.F64)?
+            }
+            Op.F64x2ReplaceLane { lane } => {
+                if lane >= 2 { fail ValidationError { message: "invalid lane index" } }
+                v.check_binop(ValType.V128, ValType.F64, ValType.V128)?
+            }
             Op.V128Bitselect => {
                 let _ = v.pop_val_expect(.Some(ValType.V128))?
                 let _ = v.pop_val_expect(.Some(ValType.V128))?
@@ -869,7 +938,9 @@ priv fn validate_func(f: FuncBody, ctx: ModuleContext) -> () fails { ValidationE
             | Op.I8x16GtS | Op.I8x16GtU | Op.I8x16LeS | Op.I8x16LeU
             | Op.I8x16GeS | Op.I8x16GeU
             | Op.V128And | Op.V128Andnot | Op.V128Or | Op.V128Xor
-            | Op.I8x16Add | Op.I8x16Sub | Op.I8x16SubSatU
+            | Op.I8x16NarrowI16x8S | Op.I8x16NarrowI16x8U
+            | Op.I8x16Add | Op.I8x16AddSatS | Op.I8x16AddSatU
+            | Op.I8x16Sub | Op.I8x16SubSatS | Op.I8x16SubSatU
             | Op.I8x16MinS | Op.I8x16MinU | Op.I8x16MaxS | Op.I8x16MaxU
             | Op.I16x8Add | Op.I16x8Sub | Op.I16x8Mul
             | Op.I32x4Add | Op.I32x4Sub | Op.I32x4Mul | Op.I32x4DotI16x8S
