@@ -224,6 +224,9 @@
               <span class="btn-glow" aria-hidden="true"></span>
               <span>Run in bloodywasm.wasm</span>
             </button>
+            <button id="cancel-btn" class="btn-danger" type="button" hidden>
+              Cancel Run
+            </button>
             <button id="reset-preset-btn" class="btn-secondary" type="button">
               Reset Defaults
             </button>
@@ -259,15 +262,15 @@
             </div>
           </div>
 
-          <!-- Side-by-Side V8 vs bloodywasm.wasm Comparison -->
+          <!-- Side-by-Side Native Browser Wasm vs bloodywasm.wasm Comparison -->
           <div class="compare-grid">
-            <div class="compare-card compare-v8">
+            <div id="v8-card" class="compare-card compare-v8">
               <div class="compare-head">
-                <span class="compare-title">Browser V8 WebAssembly</span>
+                <span class="compare-title">Browser Native WebAssembly</span>
                 <span id="v8-time" class="compare-time mono">—</span>
               </div>
               <div id="v8-result" class="compare-value mono">—</div>
-              <div id="v8-note" class="compare-note">Native browser JIT oracle</div>
+              <div id="v8-note" class="compare-note">Native browser JIT oracle (isolated worker)</div>
             </div>
 
             <div class="compare-card compare-bloody">
