@@ -22,6 +22,20 @@ A **pure Blood (`caps: []`) WebAssembly 1.0 + WASI Preview 1 runtime** (plus bul
 
 ---
 
+## Why `bloodywasm`?
+
+> **Honest framing:** In a browser, `bloodywasm.wasm` is **not** trying to beat V8 on raw throughput — it is a zero-import, instruction-metered **sandbox and showcase**. As a native binary, C ABI library, or deterministic Wasm-in-Wasm host, `bloodywasm` occupies the **`wasmi`** niche with a stronger compiler-enforced security boundary.
+
+| Use Case | Why V8 / Wasmtime / JIT Runtimes Fall Short | How `bloodywasm` Solves It |
+|---|---|---|
+| **Untrusted AI Agent & Multi-Tenant Plugin Sandboxes** | JIT runtimes carry 100k+ LoC of `unsafe` C++/Rust + `mmap`/`mprotect` (`W^X`) codegen — a recurring source of sandbox-escape CVEs. | **`caps: []` + zero `unsafe` in `core/` and `wasm/`.** The Blood compiler itself mathematically forbids host filesystem, network, clock, and env syscalls across the entire VM core. |
+| **Instruction-Level Fuel Metering & Deterministic Replay** | Browser `WebAssembly.instantiate` has **no fuel metering** — an untrusted `while (true) {}` hangs the thread/Worker until killed. | **Exact per-instruction `--fuel` / `maxSteps` limits** plus 100% deterministic in-memory virtual **WASI Preview 1** (VFS, clocks, PRNG, stdio) — ideal for online judges, browser coding playgrounds, rule engines, and lockstep replays. |
+| **No-JIT / W^X-Restricted Environments** | iOS, consoles, embedded targets, and hardened `seccomp`/SELinux containers forbid `MAP_JIT` / RWX executable memory. | **Pure interpreter with zero dynamic codegen** — embeds cleanly as a ~440 KiB C11 shared library (`libbloodywasm.{dylib,so}` + `bloodywasm.h`) or a 533 KiB (`113 KiB` brotli) zero-import `.wasm` module. |
+| **Native Plugin Host for the Blood Ecosystem** | [Blood](https://blood-lang.org) is a new systems language with no native Wasm runtime. | First **100.0% W3C WebAssembly 1.0 + WASI** pure-Blood runtime — embed Rust, C, Zig, Go, or AssemblyScript plugins inside any Blood application. |
+| **Auditable, Zero-Dependency Wasm³ Reference** | Production JITs are opaque black boxes to inspect or step through. | Single self-contained pure-Blood codebase capable of running real-world guests (`bloodkit.wasm` Bash, `blooddoom.wasm` DOOM E1M1) with byte-exact parity inside both Native and Wasm-in-Wasm. |
+
+---
+
 ## Architecture
 
 | Component | Path | Capabilities | Purpose |
