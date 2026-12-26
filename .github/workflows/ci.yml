@@ -46,7 +46,13 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends clang lld gcc brotli curl ca-certificates
+          sudo apt-get install -y --no-install-recommends clang gcc brotli curl ca-certificates gnupg lsb-release
+          curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key | sudo gpg --dearmor -o /usr/share/keyrings/llvm.gpg
+          CODENAME="$(lsb_release -cs)"
+          echo "deb [signed-by=/usr/share/keyrings/llvm.gpg] https://apt.llvm.org/${CODENAME}/ llvm-toolchain-${CODENAME}-22 main" | sudo tee /etc/apt/sources.list.d/llvm-22.list
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends lld-22
+          wasm-ld-22 --version
 
       - name: Install Wasm linker toolchain (macOS)
         if: runner.os == 'macOS'
