@@ -1,0 +1,375 @@
+namespace bloodywasm
+
+priv fn empty_module() -> Module {
+    Module {
+        types: []
+        imports: []
+        funcs: []
+        tables: []
+        memories: []
+        globals: []
+        exports: []
+        start: .None
+        elems: []
+        data: []
+        data_count: .None
+    }
+}
+
+priv fn make_func(type_idx: u32, locals: Vec<ValType>, code: Vec<Op>) -> FuncBody {
+    FuncBody {
+        type_idx
+        locals: locals.clone()
+        code: code.clone()
+        br_tables: []
+        v128_consts: []
+    }
+}
+
+priv fn is_valid(m: Module, strict_wasm1: bool) -> bool {
+    try {
+        validate_module(m, strict_wasm1)?
+        true
+    } catch {
+        ValidationError { .. } => false
+    }
+}
+
+test "validator: types and limits" {
+    // Multi-value result rejected in strict Wasm 1.0, allowed in non-strict
+    let m1 = empty_module()
+    m1.types.push(FuncType { params: [], results: [ValType.I32, ValType.I32] })
+    assert !is_valid(m1, true)
+    assert is_valid(m1, false)
+
+    // Table min > max rejected
+    let m2 = empty_module()
+    m2.tables.push(TableType { elem_type: ElemType.FuncRef, limits: Limits { min: 5, max: .Some(3) } })
+    assert !is_valid(m2, true)
+
+    // Multiple tables rejected in strict Wasm 1.0 (defined + defined, import + defined)
+    let m3 = empty_module()
+    m3.tables.push(TableType { elem_type: ElemType.FuncRef, limits: Limits { min: 1, max: .None } })
+    m3.tables.push(TableType { elem_type: ElemType.FuncRef, limits: Limits { min: 1, max: .None } })
+    assert !is_valid(m3, true)
+
+    let m4 = empty_module()
+    m4.imports.push(ImportEntry {
+        module: "env"
+        name: "tbl"
+        desc: ImportDesc.Table { tt: TableType { elem_type: ElemType.FuncRef, limits: Limits { min: 1, max: .None } } }
+    })
+    m4.tables.push(TableType { elem_type: ElemType.FuncRef, limits: Limits { min: 1, max: .None } })
+    assert !is_valid(m4, true)
+
+    // Memory limits > 65536 and multiple memories rejected
+    let m5 = empty_module()
+    m5.memories.push(Limits { min: 65537, max: .None })
+    assert !is_valid(m5, true)
+
+    let m6 = empty_module()
+    m6.memories.push(Limits { min: 1, max: .Some(65537) })
+    assert !is_valid(m6, true)
+
+    let m7 = empty_module()
+    m7.imports.push(ImportEntry {
+        module: "env"
+        name: "mem"
+        desc: ImportDesc.Memory { limits: Limits { min: 1, max: .None } }
+    })
+    m7.memories.push(Limits { min: 1, max: .None })
+    assert !is_valid(m7, true)
+}
+
+test "validator: imports exports and mutable globals" {
+    // Imported func with unknown type_idx
+    let m1 = empty_module()
+    m1.imports.push(ImportEntry { module: "env", name: "f", desc: ImportDesc.Func { type_idx: 0 } })
+    assert !is_valid(m1, true)
+
+    // Duplicate export names across different kinds
+    let m2 = empty_module()
+    m2.types.push(FuncType { params: [], results: [] })
+    m2.funcs.push(make_func(0, [], [Op.End]))
+    m2.memories.push(Limits { min: 1, max: .None })
+    m2.exports.push(ExportEntry { name: "dup", kind: ExportKind.Func, index: 0 })
+    m2.exports.push(ExportEntry { name: "dup", kind: ExportKind.Memory, index: 0 })
+    assert !is_valid(m2, true)
+
+    // Export out-of-bounds indices
+    let m3 = empty_module()
+    m3.exports.push(ExportEntry { name: "f", kind: ExportKind.Func, index: 0 })
+    assert !is_valid(m3, true)
+
+    let m4 = empty_module()
+    m4.exports.push(ExportEntry { name: "t", kind: ExportKind.Table, index: 0 })
+    assert !is_valid(m4, true)
+
+    let m5 = empty_module()
+    m5.exports.push(ExportEntry { name: "g", kind: ExportKind.Global, index: 0 })
+    assert !is_valid(m5, true)
+
+    // Mutable global import and export are valid in W3C Wasm 1.0
+    let m6 = empty_module()
+    m6.imports.push(ImportEntry {
+        module: "env"
+        name: "mg"
+        desc: ImportDesc.Global { gt: GlobalType { val_type: ValType.I32, mutable: true } }
+    })
+    m6.exports.push(ExportEntry { name: "mg_out", kind: ExportKind.Global, index: 0 })
+    assert is_valid(m6, true)
+}
+
+test "validator: global initializers and constant expressions" {
+    // Type mismatch in global init
+    let m1 = empty_module()
+    m1.globals.push(GlobalDef { val_type: ValType.I32, mutable: false, init: [Op.F32Const { bits: 0 }, Op.End] })
+    assert !is_valid(m1, true)
+
+    // Non-constant instruction in global init
+    let m2 = empty_module()
+    m2.globals.push(GlobalDef { val_type: ValType.I32, mutable: false, init: [Op.I32Const { v: 1 }, Op.Nop, Op.End] })
+    assert !is_valid(m2, true)
+
+    // Empty global init
+    let m3 = empty_module()
+    m3.globals.push(GlobalDef { val_type: ValType.I32, mutable: false, init: [Op.End] })
+    assert !is_valid(m3, true)
+
+    // Multiple values in global init
+    let m4 = empty_module()
+    m4.globals.push(GlobalDef { val_type: ValType.I32, mutable: false, init: [Op.I32Const { v: 1 }, Op.I32Const { v: 2 }, Op.End] })
+    assert !is_valid(m4, true)
+
+    // Local global referenced by global.get is invalid in Wasm 1.0
+    let m5 = empty_module()
+    m5.globals.push(GlobalDef { val_type: ValType.I32, mutable: false, init: [Op.I32Const { v: 1 }, Op.End] })
+    m5.globals.push(GlobalDef { val_type: ValType.I32, mutable: false, init: [Op.GlobalGet { idx: 0 }, Op.End] })
+    assert !is_valid(m5, true)
+
+    // Mutable imported global referenced by global.get is invalid
+    let m6 = empty_module()
+    m6.imports.push(ImportEntry {
+        module: "env"
+        name: "g"
+        desc: ImportDesc.Global { gt: GlobalType { val_type: ValType.I32, mutable: true } }
+    })
+    m6.globals.push(GlobalDef { val_type: ValType.I32, mutable: false, init: [Op.GlobalGet { idx: 0 }, Op.End] })
+    assert !is_valid(m6, true)
+
+    // Immutable imported global referenced by global.get is valid
+    let m7 = empty_module()
+    m7.imports.push(ImportEntry {
+        module: "env"
+        name: "g"
+        desc: ImportDesc.Global { gt: GlobalType { val_type: ValType.I32, mutable: false } }
+    })
+    m7.globals.push(GlobalDef { val_type: ValType.I32, mutable: false, init: [Op.GlobalGet { idx: 0 }, Op.End] })
+    assert is_valid(m7, true)
+}
+
+test "validator: start section elem and data segments" {
+    // Valid start function () -> ()
+    let m1 = empty_module()
+    m1.types.push(FuncType { params: [], results: [] })
+    m1.funcs.push(make_func(0, [], [Op.End]))
+    m1.start = .Some(0)
+    assert is_valid(m1, true)
+
+    // Start function with result is invalid
+    let m2 = empty_module()
+    m2.types.push(FuncType { params: [], results: [ValType.I32] })
+    m2.funcs.push(make_func(0, [], [Op.I32Const { v: 0 }, Op.End]))
+    m2.start = .Some(0)
+    assert !is_valid(m2, true)
+
+    // Start function with param is invalid
+    let m3 = empty_module()
+    m3.types.push(FuncType { params: [ValType.I32], results: [] })
+    m3.funcs.push(make_func(0, [], [Op.End]))
+    m3.start = .Some(0)
+    assert !is_valid(m3, true)
+
+    // Start function out of bounds
+    let m4 = empty_module()
+    m4.start = .Some(0)
+    assert !is_valid(m4, true)
+
+    // Active elem without table
+    let m5 = empty_module()
+    m5.elems.push(ElemSegment { table_idx: 0, offset_expr: [Op.I32Const { v: 0 }, Op.End], func_idxs: [], passive: false })
+    assert !is_valid(m5, true)
+
+    // Active elem with wrong offset type
+    let m6 = empty_module()
+    m6.tables.push(TableType { elem_type: ElemType.FuncRef, limits: Limits { min: 1, max: .None } })
+    m6.elems.push(ElemSegment { table_idx: 0, offset_expr: [Op.I64Const { v: 0 }, Op.End], func_idxs: [], passive: false })
+    assert !is_valid(m6, true)
+
+    // Active elem with out-of-bounds func index
+    let m7 = empty_module()
+    m7.tables.push(TableType { elem_type: ElemType.FuncRef, limits: Limits { min: 1, max: .None } })
+    m7.elems.push(ElemSegment { table_idx: 0, offset_expr: [Op.I32Const { v: 0 }, Op.End], func_idxs: [0], passive: false })
+    assert !is_valid(m7, true)
+
+    // Active data without memory
+    let m8 = empty_module()
+    m8.data.push(DataSegment { mem_index: 0, offset_expr: [Op.I32Const { v: 0 }, Op.End], bytes: [], passive: false })
+    assert !is_valid(m8, true)
+
+    // Active data with wrong offset type
+    let m9 = empty_module()
+    m9.memories.push(Limits { min: 1, max: .None })
+    m9.data.push(DataSegment { mem_index: 0, offset_expr: [Op.F32Const { bits: 0 }, Op.End], bytes: [], passive: false })
+    assert !is_valid(m9, true)
+}
+
+test "validator: polymorphic stack control frames and br_table" {
+    // Unreachable makes stack polymorphic: (unreachable) (i32.add) -> i32 is valid
+    let m1 = empty_module()
+    m1.types.push(FuncType { params: [], results: [ValType.I32] })
+    m1.funcs.push(make_func(0, [], [Op.Unreachable, Op.I32Add, Op.End]))
+    assert is_valid(m1, true)
+
+    // Concrete type mismatch after unreachable is still INVALID!
+    let m2 = empty_module()
+    m2.types.push(FuncType { params: [], results: [ValType.I32] })
+    m2.funcs.push(make_func(0, [], [Op.Unreachable, Op.I64Const { v: 1 }, Op.I32Add, Op.End]))
+    assert !is_valid(m2, true)
+
+    // Extra concrete value after unreachable is INVALID!
+    let m3 = empty_module()
+    m3.types.push(FuncType { params: [], results: [ValType.I32] })
+    m3.funcs.push(make_func(0, [], [Op.Unreachable, Op.I32Const { v: 1 }, Op.I32Const { v: 2 }, Op.End]))
+    assert !is_valid(m3, true)
+
+    // Select after unreachable narrows unknown with concrete type and rejects mismatch
+    let m4 = empty_module()
+    m4.types.push(FuncType { params: [], results: [ValType.I64] })
+    m4.funcs.push(make_func(0, [], [Op.Unreachable, Op.I64Const { v: 7 }, Op.I32Const { v: 1 }, Op.Select, Op.End]))
+    assert is_valid(m4, true)
+
+    let m5 = empty_module()
+    m5.types.push(FuncType { params: [], results: [ValType.I32] })
+    m5.funcs.push(make_func(0, [], [Op.Unreachable, Op.I64Const { v: 7 }, Op.I32Const { v: 1 }, Op.Select, Op.End]))
+    assert !is_valid(m5, true)
+
+    // `if` with result type and no `else` is INVALID
+    let m6 = empty_module()
+    m6.types.push(FuncType { params: [], results: [ValType.I32] })
+    m6.funcs.push(make_func(0, [], [
+        Op.I32Const { v: 1 }
+        Op.If { bt: BlockType.Value { vt: ValType.I32 }, else_pc: 0, end_pc: 3 }
+        Op.I32Const { v: 42 }
+        Op.End
+        Op.End
+    ]))
+    assert !is_valid(m6, true)
+
+    // `br_table` with mismatched target label types is INVALID (even after unreachable)
+    let m7 = empty_module()
+    m7.types.push(FuncType { params: [], results: [ValType.I32] })
+    m7.funcs.push(FuncBody {
+        type_idx: 0
+        locals: []
+        code: [
+            Op.Block { bt: BlockType.Value { vt: ValType.F32 }, end_pc: 3 }
+            Op.Unreachable
+            Op.BrTable { table_idx: 0, default_depth: 1 }
+            Op.End
+            Op.Drop
+            Op.I32Const { v: 0 }
+            Op.End
+        ]
+        br_tables: [[0]]
+        v128_consts: []
+    })
+    assert !is_valid(m7, true)
+
+    // `br` to loop expects loop start_types (empty), not end_types (i32)
+    let m8 = empty_module()
+    m8.types.push(FuncType { params: [], results: [ValType.I32] })
+    m8.funcs.push(make_func(0, [], [
+        Op.Loop { bt: BlockType.Value { vt: ValType.I32 }, end_pc: 2 }
+        Op.Br { depth: 0 }
+        Op.End
+        Op.End
+    ]))
+    assert is_valid(m8, true)
+}
+
+test "validator: memory alignment locals globals and calls" {
+    // Alignment exceeding natural width rejected
+    let m1 = empty_module()
+    m1.types.push(FuncType { params: [], results: [ValType.I32] })
+    m1.memories.push(Limits { min: 1, max: .None })
+    m1.funcs.push(make_func(0, [], [Op.I32Const { v: 0 }, Op.I32Load8U { align: 1, offset: 0 }, Op.End]))
+    assert !is_valid(m1, true)
+
+    let m2 = empty_module()
+    m2.types.push(FuncType { params: [], results: [ValType.I32] })
+    m2.memories.push(Limits { min: 1, max: .None })
+    m2.funcs.push(make_func(0, [], [Op.I32Const { v: 0 }, Op.I32Load { align: 3, offset: 0 }, Op.End]))
+    assert !is_valid(m2, true)
+
+    let m3 = empty_module()
+    m3.types.push(FuncType { params: [], results: [ValType.I64] })
+    m3.memories.push(Limits { min: 1, max: .None })
+    m3.funcs.push(make_func(0, [], [Op.I32Const { v: 0 }, Op.I64Load { align: 3, offset: 0 }, Op.End]))
+    assert is_valid(m3, true)
+
+    // Memory op without memory 0 rejected
+    let m4 = empty_module()
+    m4.types.push(FuncType { params: [], results: [ValType.I32] })
+    m4.funcs.push(make_func(0, [], [Op.MemorySize { mem_idx: 0 }, Op.End]))
+    assert !is_valid(m4, true)
+
+    // global.set on immutable global rejected
+    let m5 = empty_module()
+    m5.types.push(FuncType { params: [], results: [] })
+    m5.globals.push(GlobalDef { val_type: ValType.I32, mutable: false, init: [Op.I32Const { v: 0 }, Op.End] })
+    m5.funcs.push(make_func(0, [], [Op.I32Const { v: 1 }, Op.GlobalSet { idx: 0 }, Op.End]))
+    assert !is_valid(m5, true)
+
+    // local.get out of bounds rejected
+    let m6 = empty_module()
+    m6.types.push(FuncType { params: [], results: [ValType.I32] })
+    m6.funcs.push(make_func(0, [], [Op.LocalGet { idx: 0 }, Op.End]))
+    assert !is_valid(m6, true)
+
+    // call_indirect without table rejected
+    let m7 = empty_module()
+    m7.types.push(FuncType { params: [], results: [] })
+    m7.funcs.push(make_func(0, [], [Op.I32Const { v: 0 }, Op.CallIndirect { type_idx: 0, table_idx: 0 }, Op.End]))
+    assert !is_valid(m7, true)
+
+    // Bulk memory memory.init requires data_count and in-bounds data_idx
+    let m8 = empty_module()
+    m8.types.push(FuncType { params: [], results: [] })
+    m8.memories.push(Limits { min: 1, max: .None })
+    m8.data.push(DataSegment { mem_index: 0, offset_expr: [], bytes: [1, 2], passive: true })
+    m8.funcs.push(make_func(0, [], [
+        Op.I32Const { v: 0 }
+        Op.I32Const { v: 0 }
+        Op.I32Const { v: 2 }
+        Op.MemoryInit { data_idx: 0, mem_idx: 0 }
+        Op.End
+    ]))
+    assert !is_valid(m8, false)
+    m8.data_count = .Some(1)
+    assert is_valid(m8, false)
+}
+
+test "validator: api validate mode reports validation_error" {
+    // Valid add module
+    let ok_hex = "0061736d0100000001070160027f7f017f030201000707010361646400000a09010700200020016a0b"
+    let r_ok = run(RunRequest { wasm_hex: ok_hex, mode: "validate", strict_wasm1: true })
+    assert r_ok.ok
+
+    // Invalid module: returns i64 where func expects i32
+    // (module (func (result i32) i64.const 0))
+    let bad_hex = "0061736d010000000105016000017f030201000a0601040042000b"
+    let r_bad = run(RunRequest { wasm_hex: bad_hex, mode: "validate", strict_wasm1: true })
+    assert !r_bad.ok
+    assert r_bad.trap_kind == "validation_error"
+}

@@ -1,0 +1,879 @@
+namespace bloodywasm
+
+@derive(Copy, Eq)
+priv enum FrameKind {
+    Func
+    Block
+    Loop
+    If
+    Else
+}
+
+priv struct CtrlFrame {
+    kind: FrameKind
+    start_types: Vec<ValType>
+    end_types: Vec<ValType>
+    height: u64
+    unreachable: bool
+}
+
+priv struct ModuleContext {
+    types: Vec<FuncType>
+    func_type_idxs: Vec<u32>
+    table_count: u64
+    memory_count: u64
+    globals: Vec<GlobalType>
+    data_len: u64
+    has_data_count: bool
+    strict_wasm1: bool
+}
+
+priv struct FuncValidator {
+    val_stack: Vec<Option<ValType>>
+    ctrl_stack: Vec<CtrlFrame>
+}
+
+pub fn validate_module(m: Module, strict_wasm1: bool) -> () fails { ValidationError } {
+    // 1. Validate function types
+    for ft in m.types {
+        if strict_wasm1 && ft.results.len() > 1 {
+            fail ValidationError { message: "invalid result arity" }
+        }
+    }
+
+    // 2. Build combined index spaces from imports
+    let func_type_idxs: Vec<u32> = []
+    let table_count: u64 = 0
+    let memory_count: u64 = 0
+    let imported_globals: Vec<GlobalType> = []
+    let all_globals: Vec<GlobalType> = []
+
+    for imp in m.imports {
+        match imp.desc {
+            ImportDesc.Func { type_idx } => {
+                if type_idx.to_u64() >= m.types.len() {
+                    fail ValidationError { message: "unknown type" }
+                }
+                func_type_idxs.push(type_idx)
+            }
+            ImportDesc.Table { tt } => {
+                validate_limits(tt.limits, false)?
+                table_count += 1
+            }
+            ImportDesc.Memory { limits } => {
+                validate_limits(limits, true)?
+                memory_count += 1
+            }
+            ImportDesc.Global { gt } => {
+                imported_globals.push(gt)
+                all_globals.push(gt)
+            }
+        }
+    }
+
+    // 3. Defined functions
+    for f in m.funcs {
+        if f.type_idx.to_u64() >= m.types.len() {
+            fail ValidationError { message: "unknown type" }
+        }
+        func_type_idxs.push(f.type_idx)
+    }
+
+    // 4. Defined tables
+    for tt in m.tables {
+        validate_limits(tt.limits, false)?
+        table_count += 1
+    }
+    if strict_wasm1 && table_count > 1 {
+        fail ValidationError { message: "multiple tables" }
+    }
+
+    // 5. Defined memories
+    for lim in m.memories {
+        validate_limits(lim, true)?
+        memory_count += 1
+    }
+    if strict_wasm1 && memory_count > 1 {
+        fail ValidationError { message: "multiple memories" }
+    }
+
+    // 6. Defined globals (init expr may only reference imported immutable globals in Wasm 1.0)
+    for g in m.globals {
+        validate_const_expr(g.init, g.val_type, imported_globals, strict_wasm1)?
+        all_globals.push(GlobalType { val_type: g.val_type, mutable: g.mutable })
+    }
+
+    // 7. Exports: unique names and in-bounds indices
+    let seen_exports: Set<str> = Set.new<str>()
+    for exp in m.exports {
+        if seen_exports.contains(exp.name) {
+            fail ValidationError { message: "duplicate export name" }
+        }
+        let _ = seen_exports.insert(exp.name.clone())
+        match exp.kind {
+            ExportKind.Func => {
+                if exp.index.to_u64() >= func_type_idxs.len() {
+                    fail ValidationError { message: "unknown function" }
+                }
+            }
+            ExportKind.Table => {
+                if exp.index.to_u64() >= table_count {
+                    fail ValidationError { message: "unknown table" }
+                }
+            }
+            ExportKind.Memory => {
+                if exp.index.to_u64() >= memory_count {
+                    fail ValidationError { message: "unknown memory" }
+                }
+            }
+            ExportKind.Global => {
+                if exp.index.to_u64() >= all_globals.len() {
+                    fail ValidationError { message: "unknown global" }
+                }
+            }
+        }
+    }
+
+    // 8. Start function
+    if m.start is .Some(fidx) {
+        if fidx.to_u64() >= func_type_idxs.len() {
+            fail ValidationError { message: "unknown function" }
+        }
+        let tidx = func_type_idxs[fidx.to_u64()].to_u64()
+        let ft = m.types[tidx]
+        if !ft.params.is_empty() || !ft.results.is_empty() {
+            fail ValidationError { message: "start function" }
+        }
+    }
+
+    // 9. Element segments
+    let seg_globals = if strict_wasm1 { imported_globals.clone() } else { all_globals.clone() }
+    for elem in m.elems {
+        if !elem.passive {
+            if elem.table_idx.to_u64() >= table_count {
+                fail ValidationError { message: "unknown table" }
+            }
+            validate_const_expr(elem.offset_expr, ValType.I32, seg_globals, strict_wasm1)?
+        }
+        for fidx in elem.func_idxs {
+            if fidx.to_u64() >= func_type_idxs.len() {
+                fail ValidationError { message: "unknown function" }
+            }
+        }
+    }
+
+    // 10. Data segments
+    for seg in m.data {
+        if !seg.passive {
+            if seg.mem_index.to_u64() >= memory_count {
+                fail ValidationError { message: "unknown memory" }
+            }
+            validate_const_expr(seg.offset_expr, ValType.I32, seg_globals, strict_wasm1)?
+        }
+    }
+
+    // 11. Function bodies
+    let ctx = ModuleContext {
+        types: m.types.clone()
+        func_type_idxs
+        table_count
+        memory_count
+        globals: all_globals
+        data_len: m.data.len()
+        has_data_count: m.data_count.is_some()
+        strict_wasm1
+    }
+
+    for f in m.funcs {
+        validate_func(f, ctx)?
+    }
+}
+
+priv fn validate_limits(lim: Limits, is_memory: bool) -> () fails { ValidationError } {
+    if is_memory && lim.min > MAX_SPEC_PAGES {
+        fail ValidationError { message: "memory size must be at most 65536 pages" }
+    }
+    if lim.max is .Some(mx) {
+        if lim.min > mx {
+            fail ValidationError { message: "size minimum must not be greater than maximum" }
+        }
+        if is_memory && mx > MAX_SPEC_PAGES {
+            fail ValidationError { message: "memory size must be at most 65536 pages" }
+        }
+    }
+}
+
+priv fn validate_const_expr(
+    ops: Vec<Op>,
+    expected: ValType,
+    allowed_globals: Vec<GlobalType>,
+    strict_wasm1: bool,
+) -> () fails { ValidationError } {
+    if ops.is_empty() {
+        fail ValidationError { message: "type mismatch: empty constant expression" }
+    }
+    let last_idx = ops.len() - 1
+    if !(ops[last_idx] is Op.End) {
+        fail ValidationError { message: "constant expression missing end" }
+    }
+    let stack: Vec<ValType> = []
+    for i in 0..last_idx {
+        match ops[i] {
+            Op.I32Const { .. } => stack.push(ValType.I32)
+            Op.I64Const { .. } => stack.push(ValType.I64)
+            Op.F32Const { .. } => stack.push(ValType.F32)
+            Op.F64Const { .. } => stack.push(ValType.F64)
+            Op.V128Const { .. } => {
+                if strict_wasm1 {
+                    fail ValidationError { message: "constant expression required" }
+                }
+                stack.push(ValType.V128)
+            }
+            Op.GlobalGet { idx } => {
+                if idx.to_u64() >= allowed_globals.len() {
+                    fail ValidationError { message: "unknown global" }
+                }
+                let gt = allowed_globals[idx.to_u64()]
+                if gt.mutable {
+                    fail ValidationError { message: "constant expression required" }
+                }
+                stack.push(gt.val_type)
+            }
+            _ => fail ValidationError { message: "constant expression required" }
+        }
+    }
+    if stack.len() != 1 {
+        fail ValidationError { message: "type mismatch" }
+    }
+    if stack[0] != expected {
+        fail ValidationError { message: "type mismatch" }
+    }
+}
+
+priv fn val_types_eq(a: Vec<ValType>, b: Vec<ValType>) -> bool {
+    if a.len() != b.len() {
+        return false
+    }
+    for i in 0..a.len() {
+        if a[i] != b[i] {
+            return false
+        }
+    }
+    true
+}
+
+priv fn resolve_block_type(
+    bt: BlockType,
+    ctx: ModuleContext,
+) -> (Vec<ValType>, Vec<ValType>) fails { ValidationError } {
+    match bt {
+        BlockType.Empty => ([], [])
+        BlockType.Value { vt } => ([], [vt])
+        BlockType.TypeIdx { idx } => {
+            if ctx.strict_wasm1 {
+                fail ValidationError { message: "invalid block type" }
+            }
+            if idx.to_u64() >= ctx.types.len() {
+                fail ValidationError { message: "unknown type" }
+            }
+            let ft = ctx.types[idx.to_u64()]
+            (ft.params.clone(), ft.results.clone())
+        }
+    }
+}
+
+priv fn check_mem_align(memory_count: u64, align: u32, max_align: u32) -> () fails { ValidationError } {
+    if memory_count == 0 {
+        fail ValidationError { message: "unknown memory" }
+    }
+    if align > max_align {
+        fail ValidationError { message: "alignment must not be larger than natural" }
+    }
+}
+
+priv fn FuncValidator.push_val(mut v: FuncValidator, t: Option<ValType>) {
+    v.val_stack.push(t)
+}
+
+priv fn FuncValidator.push_vals(mut v: FuncValidator, ts: Vec<ValType>) {
+    for t in ts {
+        v.val_stack.push(.Some(t))
+    }
+}
+
+priv fn FuncValidator.pop_val(mut v: FuncValidator) -> Option<ValType> fails { ValidationError } {
+    if v.ctrl_stack.is_empty() {
+        fail ValidationError { message: "control stack underflow" }
+    }
+    let top_idx = v.ctrl_stack.len() - 1
+    let top_height = v.ctrl_stack[top_idx].height
+    let top_unreach = v.ctrl_stack[top_idx].unreachable
+    if v.val_stack.len() == top_height {
+        if top_unreach {
+            return .None
+        }
+        fail ValidationError { message: "type mismatch" }
+    }
+    v.val_stack.pop() catch {
+        NotFound {} => fail ValidationError { message: "type mismatch" }
+    }
+}
+
+priv fn FuncValidator.pop_val_expect(
+    mut v: FuncValidator,
+    expect: Option<ValType>,
+) -> Option<ValType> fails { ValidationError } {
+    let actual = v.pop_val()?
+    if actual is .None {
+        return expect
+    }
+    if expect is .None {
+        return actual
+    }
+    if actual != expect {
+        fail ValidationError { message: "type mismatch" }
+    }
+    actual
+}
+
+priv fn FuncValidator.pop_vals(mut v: FuncValidator, ts: Vec<ValType>) -> () fails { ValidationError } {
+    let i = ts.len()
+    while i > 0 {
+        i -= 1
+        let _ = v.pop_val_expect(.Some(ts[i]))?
+    }
+}
+
+priv fn FuncValidator.push_ctrl(
+    mut v: FuncValidator,
+    kind: FrameKind,
+    start_types: Vec<ValType>,
+    end_types: Vec<ValType>,
+) {
+    let height = v.val_stack.len()
+    v.ctrl_stack.push(CtrlFrame {
+        kind
+        start_types: start_types.clone()
+        end_types: end_types.clone()
+        height
+        unreachable: false
+    })
+    v.push_vals(start_types)
+}
+
+priv fn FuncValidator.pop_ctrl(mut v: FuncValidator) -> CtrlFrame fails { ValidationError } {
+    if v.ctrl_stack.is_empty() {
+        fail ValidationError { message: "control stack underflow" }
+    }
+    let top_idx = v.ctrl_stack.len() - 1
+    let expected_end = v.ctrl_stack[top_idx].end_types.clone()
+    let expected_height = v.ctrl_stack[top_idx].height
+    v.pop_vals(expected_end)?
+    if v.val_stack.len() != expected_height {
+        fail ValidationError { message: "type mismatch" }
+    }
+    v.ctrl_stack.pop() catch {
+        NotFound {} => fail ValidationError { message: "control stack underflow" }
+    }
+}
+
+priv fn FuncValidator.mark_unreachable(mut v: FuncValidator) -> () fails { ValidationError } {
+    if v.ctrl_stack.is_empty() {
+        fail ValidationError { message: "control stack underflow" }
+    }
+    let top_idx = v.ctrl_stack.len() - 1
+    let h = v.ctrl_stack[top_idx].height
+    while v.val_stack.len() > h {
+        let _ = v.val_stack.pop() catch { NotFound {} => break }
+    }
+    v.ctrl_stack[top_idx].unreachable = true
+}
+
+priv fn FuncValidator.label_types_at(v: FuncValidator, depth: u32) -> Vec<ValType> fails { ValidationError } {
+    let d = depth.to_u64()
+    if d >= v.ctrl_stack.len() {
+        fail ValidationError { message: "unknown label" }
+    }
+    let idx = v.ctrl_stack.len() - 1 - d
+    if v.ctrl_stack[idx].kind == FrameKind.Loop {
+        v.ctrl_stack[idx].start_types.clone()
+    } else {
+        v.ctrl_stack[idx].end_types.clone()
+    }
+}
+
+priv fn FuncValidator.check_unop(
+    mut v: FuncValidator,
+    in_t: ValType,
+    out_t: ValType,
+) -> () fails { ValidationError } {
+    let _ = v.pop_val_expect(.Some(in_t))?
+    v.push_val(.Some(out_t))
+}
+
+priv fn FuncValidator.check_binop(
+    mut v: FuncValidator,
+    t1: ValType,
+    t2: ValType,
+    out_t: ValType,
+) -> () fails { ValidationError } {
+    let _ = v.pop_val_expect(.Some(t2))?
+    let _ = v.pop_val_expect(.Some(t1))?
+    v.push_val(.Some(out_t))
+}
+
+priv fn FuncValidator.check_load(
+    mut v: FuncValidator,
+    memory_count: u64,
+    align: u32,
+    max_align: u32,
+    out_t: ValType,
+) -> () fails { ValidationError } {
+    check_mem_align(memory_count, align, max_align)?
+    let _ = v.pop_val_expect(.Some(ValType.I32))?
+    v.push_val(.Some(out_t))
+}
+
+priv fn FuncValidator.check_store(
+    mut v: FuncValidator,
+    memory_count: u64,
+    align: u32,
+    max_align: u32,
+    val_t: ValType,
+) -> () fails { ValidationError } {
+    check_mem_align(memory_count, align, max_align)?
+    let _ = v.pop_val_expect(.Some(val_t))?
+    let _ = v.pop_val_expect(.Some(ValType.I32))?
+}
+
+priv fn validate_func(f: FuncBody, ctx: ModuleContext) -> () fails { ValidationError } {
+    let ft = ctx.types[f.type_idx.to_u64()]
+    let locals: Vec<ValType> = []
+    for p in ft.params {
+        locals.push(p)
+    }
+    for l in f.locals {
+        locals.push(l)
+    }
+    if locals.len() > 0xFFFF_FFFF {
+        fail ValidationError { message: "too many locals" }
+    }
+
+    let v = FuncValidator {
+        val_stack: []
+        ctrl_stack: []
+    }
+    let empty_start: Vec<ValType> = []
+    v.push_ctrl(FrameKind.Func, empty_start, ft.results)
+
+    for op in f.code {
+        if v.ctrl_stack.is_empty() {
+            fail ValidationError { message: "unexpected instruction after function end" }
+        }
+        match op {
+            // --- Control ---
+            Op.Unreachable => v.mark_unreachable()?
+            Op.Nop => ()
+            Op.Block { bt, .. } => {
+                let (st, et) = resolve_block_type(bt, ctx)?
+                v.pop_vals(st)?
+                v.push_ctrl(FrameKind.Block, st, et)
+            }
+            Op.Loop { bt, .. } => {
+                let (st, et) = resolve_block_type(bt, ctx)?
+                v.pop_vals(st)?
+                v.push_ctrl(FrameKind.Loop, st, et)
+            }
+            Op.If { bt, .. } => {
+                let (st, et) = resolve_block_type(bt, ctx)?
+                let _ = v.pop_val_expect(.Some(ValType.I32))?
+                v.pop_vals(st)?
+                v.push_ctrl(FrameKind.If, st, et)
+            }
+            Op.Else { .. } => {
+                let frame = v.pop_ctrl()?
+                if frame.kind != FrameKind.If {
+                    fail ValidationError { message: "else without matching if" }
+                }
+                v.push_ctrl(FrameKind.Else, frame.start_types, frame.end_types)
+            }
+            Op.End => {
+                let frame = v.pop_ctrl()?
+                if frame.kind == FrameKind.If && !val_types_eq(frame.start_types, frame.end_types) {
+                    fail ValidationError { message: "type mismatch" }
+                }
+                v.push_vals(frame.end_types)
+            }
+            Op.Br { depth } => {
+                let lt = v.label_types_at(depth)?
+                v.pop_vals(lt)?
+                v.mark_unreachable()?
+            }
+            Op.BrIf { depth } => {
+                let lt = v.label_types_at(depth)?
+                let _ = v.pop_val_expect(.Some(ValType.I32))?
+                v.pop_vals(lt)?
+                v.push_vals(lt)
+            }
+            Op.BrTable { table_idx, default_depth } => {
+                if table_idx.to_u64() >= f.br_tables.len() {
+                    fail ValidationError { message: "invalid br_table index" }
+                }
+                let def_lt = v.label_types_at(default_depth)?
+                for d in f.br_tables[table_idx.to_u64()] {
+                    let lt = v.label_types_at(d)?
+                    if !val_types_eq(lt, def_lt) {
+                        fail ValidationError { message: "type mismatch" }
+                    }
+                }
+                let _ = v.pop_val_expect(.Some(ValType.I32))?
+                v.pop_vals(def_lt)?
+                v.mark_unreachable()?
+            }
+            Op.Return => {
+                let ret_types = v.ctrl_stack[0].end_types.clone()
+                v.pop_vals(ret_types)?
+                v.mark_unreachable()?
+            }
+            Op.Call { func_idx } => {
+                if func_idx.to_u64() >= ctx.func_type_idxs.len() {
+                    fail ValidationError { message: "unknown function" }
+                }
+                let callee_ft = ctx.types[ctx.func_type_idxs[func_idx.to_u64()].to_u64()]
+                v.pop_vals(callee_ft.params)?
+                v.push_vals(callee_ft.results)
+            }
+            Op.CallIndirect { type_idx, table_idx } => {
+                if table_idx.to_u64() >= ctx.table_count {
+                    fail ValidationError { message: "unknown table" }
+                }
+                if type_idx.to_u64() >= ctx.types.len() {
+                    fail ValidationError { message: "unknown type" }
+                }
+                let _ = v.pop_val_expect(.Some(ValType.I32))?
+                let callee_ft = ctx.types[type_idx.to_u64()]
+                v.pop_vals(callee_ft.params)?
+                v.push_vals(callee_ft.results)
+            }
+
+            // --- Parametric ---
+            Op.Drop => {
+                let _ = v.pop_val()?
+            }
+            Op.Select => {
+                let _ = v.pop_val_expect(.Some(ValType.I32))?
+                let t1 = v.pop_val()?
+                let t2 = v.pop_val_expect(t1)?
+                v.push_val(t2)
+            }
+
+            // --- Variable ---
+            Op.LocalGet { idx } => {
+                if idx.to_u64() >= locals.len() {
+                    fail ValidationError { message: "unknown local" }
+                }
+                v.push_val(.Some(locals[idx.to_u64()]))
+            }
+            Op.LocalSet { idx } => {
+                if idx.to_u64() >= locals.len() {
+                    fail ValidationError { message: "unknown local" }
+                }
+                let _ = v.pop_val_expect(.Some(locals[idx.to_u64()]))?
+            }
+            Op.LocalTee { idx } => {
+                if idx.to_u64() >= locals.len() {
+                    fail ValidationError { message: "unknown local" }
+                }
+                let lt = locals[idx.to_u64()]
+                let _ = v.pop_val_expect(.Some(lt))?
+                v.push_val(.Some(lt))
+            }
+            Op.GlobalGet { idx } => {
+                if idx.to_u64() >= ctx.globals.len() {
+                    fail ValidationError { message: "unknown global" }
+                }
+                v.push_val(.Some(ctx.globals[idx.to_u64()].val_type))
+            }
+            Op.GlobalSet { idx } => {
+                if idx.to_u64() >= ctx.globals.len() {
+                    fail ValidationError { message: "unknown global" }
+                }
+                let gt = ctx.globals[idx.to_u64()]
+                if !gt.mutable {
+                    fail ValidationError { message: "global is immutable" }
+                }
+                let _ = v.pop_val_expect(.Some(gt.val_type))?
+            }
+
+            // --- Memory loads ---
+            Op.I32Load { align, .. } => v.check_load(ctx.memory_count, align, 2, ValType.I32)?
+            Op.I64Load { align, .. } => v.check_load(ctx.memory_count, align, 3, ValType.I64)?
+            Op.F32Load { align, .. } => v.check_load(ctx.memory_count, align, 2, ValType.F32)?
+            Op.F64Load { align, .. } => v.check_load(ctx.memory_count, align, 3, ValType.F64)?
+            Op.I32Load8S { align, .. } | Op.I32Load8U { align, .. } => {
+                v.check_load(ctx.memory_count, align, 0, ValType.I32)?
+            }
+            Op.I32Load16S { align, .. } | Op.I32Load16U { align, .. } => {
+                v.check_load(ctx.memory_count, align, 1, ValType.I32)?
+            }
+            Op.I64Load8S { align, .. } | Op.I64Load8U { align, .. } => {
+                v.check_load(ctx.memory_count, align, 0, ValType.I64)?
+            }
+            Op.I64Load16S { align, .. } | Op.I64Load16U { align, .. } => {
+                v.check_load(ctx.memory_count, align, 1, ValType.I64)?
+            }
+            Op.I64Load32S { align, .. } | Op.I64Load32U { align, .. } => {
+                v.check_load(ctx.memory_count, align, 2, ValType.I64)?
+            }
+
+            // --- Memory stores ---
+            Op.I32Store { align, .. } => v.check_store(ctx.memory_count, align, 2, ValType.I32)?
+            Op.I64Store { align, .. } => v.check_store(ctx.memory_count, align, 3, ValType.I64)?
+            Op.F32Store { align, .. } => v.check_store(ctx.memory_count, align, 2, ValType.F32)?
+            Op.F64Store { align, .. } => v.check_store(ctx.memory_count, align, 3, ValType.F64)?
+            Op.I32Store8 { align, .. } => v.check_store(ctx.memory_count, align, 0, ValType.I32)?
+            Op.I32Store16 { align, .. } => v.check_store(ctx.memory_count, align, 1, ValType.I32)?
+            Op.I64Store8 { align, .. } => v.check_store(ctx.memory_count, align, 0, ValType.I64)?
+            Op.I64Store16 { align, .. } => v.check_store(ctx.memory_count, align, 1, ValType.I64)?
+            Op.I64Store32 { align, .. } => v.check_store(ctx.memory_count, align, 2, ValType.I64)?
+
+            Op.MemorySize { mem_idx } => {
+                if mem_idx.to_u64() >= ctx.memory_count {
+                    fail ValidationError { message: "unknown memory" }
+                }
+                v.push_val(.Some(ValType.I32))
+            }
+            Op.MemoryGrow { mem_idx } => {
+                if mem_idx.to_u64() >= ctx.memory_count {
+                    fail ValidationError { message: "unknown memory" }
+                }
+                v.check_unop(ValType.I32, ValType.I32)?
+            }
+
+            // --- Constants ---
+            Op.I32Const { .. } => v.push_val(.Some(ValType.I32))
+            Op.I64Const { .. } => v.push_val(.Some(ValType.I64))
+            Op.F32Const { .. } => v.push_val(.Some(ValType.F32))
+            Op.F64Const { .. } => v.push_val(.Some(ValType.F64))
+
+            // --- Comparisons ---
+            Op.I32Eqz => v.check_unop(ValType.I32, ValType.I32)?
+            Op.I32Eq | Op.I32Ne | Op.I32LtS | Op.I32LtU | Op.I32GtS | Op.I32GtU
+            | Op.I32LeS | Op.I32LeU | Op.I32GeS | Op.I32GeU => {
+                v.check_binop(ValType.I32, ValType.I32, ValType.I32)?
+            }
+            Op.I64Eqz => v.check_unop(ValType.I64, ValType.I32)?
+            Op.I64Eq | Op.I64Ne | Op.I64LtS | Op.I64LtU | Op.I64GtS | Op.I64GtU
+            | Op.I64LeS | Op.I64LeU | Op.I64GeS | Op.I64GeU => {
+                v.check_binop(ValType.I64, ValType.I64, ValType.I32)?
+            }
+            Op.F32Eq | Op.F32Ne | Op.F32Lt | Op.F32Gt | Op.F32Le | Op.F32Ge => {
+                v.check_binop(ValType.F32, ValType.F32, ValType.I32)?
+            }
+            Op.F64Eq | Op.F64Ne | Op.F64Lt | Op.F64Gt | Op.F64Le | Op.F64Ge => {
+                v.check_binop(ValType.F64, ValType.F64, ValType.I32)?
+            }
+
+            // --- i32 numeric ---
+            Op.I32Clz | Op.I32Ctz | Op.I32Popcnt | Op.I32Extend8S | Op.I32Extend16S => {
+                v.check_unop(ValType.I32, ValType.I32)?
+            }
+            Op.I32Add | Op.I32Sub | Op.I32Mul | Op.I32DivS | Op.I32DivU | Op.I32RemS | Op.I32RemU
+            | Op.I32And | Op.I32Or | Op.I32Xor | Op.I32Shl | Op.I32ShrS | Op.I32ShrU
+            | Op.I32Rotl | Op.I32Rotr => {
+                v.check_binop(ValType.I32, ValType.I32, ValType.I32)?
+            }
+
+            // --- i64 numeric ---
+            Op.I64Clz | Op.I64Ctz | Op.I64Popcnt | Op.I64Extend8S | Op.I64Extend16S | Op.I64Extend32S => {
+                v.check_unop(ValType.I64, ValType.I64)?
+            }
+            Op.I64Add | Op.I64Sub | Op.I64Mul | Op.I64DivS | Op.I64DivU | Op.I64RemS | Op.I64RemU
+            | Op.I64And | Op.I64Or | Op.I64Xor | Op.I64Shl | Op.I64ShrS | Op.I64ShrU
+            | Op.I64Rotl | Op.I64Rotr => {
+                v.check_binop(ValType.I64, ValType.I64, ValType.I64)?
+            }
+
+            // --- f32 numeric ---
+            Op.F32Abs | Op.F32Neg | Op.F32Ceil | Op.F32Floor | Op.F32Trunc | Op.F32Nearest | Op.F32Sqrt => {
+                v.check_unop(ValType.F32, ValType.F32)?
+            }
+            Op.F32Add | Op.F32Sub | Op.F32Mul | Op.F32Div | Op.F32Min | Op.F32Max | Op.F32Copysign => {
+                v.check_binop(ValType.F32, ValType.F32, ValType.F32)?
+            }
+
+            // --- f64 numeric ---
+            Op.F64Abs | Op.F64Neg | Op.F64Ceil | Op.F64Floor | Op.F64Trunc | Op.F64Nearest | Op.F64Sqrt => {
+                v.check_unop(ValType.F64, ValType.F64)?
+            }
+            Op.F64Add | Op.F64Sub | Op.F64Mul | Op.F64Div | Op.F64Min | Op.F64Max | Op.F64Copysign => {
+                v.check_binop(ValType.F64, ValType.F64, ValType.F64)?
+            }
+
+            // --- Conversions & saturating truncs ---
+            Op.I32WrapI64 => v.check_unop(ValType.I64, ValType.I32)?
+            Op.I32TruncF32S | Op.I32TruncF32U | Op.I32ReinterpretF32
+            | Op.I32TruncSatF32S | Op.I32TruncSatF32U => {
+                v.check_unop(ValType.F32, ValType.I32)?
+            }
+            Op.I32TruncF64S | Op.I32TruncF64U | Op.I32TruncSatF64S | Op.I32TruncSatF64U => {
+                v.check_unop(ValType.F64, ValType.I32)?
+            }
+            Op.I64ExtendI32S | Op.I64ExtendI32U => v.check_unop(ValType.I32, ValType.I64)?
+            Op.I64TruncF32S | Op.I64TruncF32U | Op.I64TruncSatF32S | Op.I64TruncSatF32U => {
+                v.check_unop(ValType.F32, ValType.I64)?
+            }
+            Op.I64TruncF64S | Op.I64TruncF64U | Op.I64ReinterpretF64
+            | Op.I64TruncSatF64S | Op.I64TruncSatF64U => {
+                v.check_unop(ValType.F64, ValType.I64)?
+            }
+            Op.F32ConvertI32S | Op.F32ConvertI32U | Op.F32ReinterpretI32 => {
+                v.check_unop(ValType.I32, ValType.F32)?
+            }
+            Op.F32ConvertI64S | Op.F32ConvertI64U => v.check_unop(ValType.I64, ValType.F32)?
+            Op.F32DemoteF64 => v.check_unop(ValType.F64, ValType.F32)?
+            Op.F64ConvertI32S | Op.F64ConvertI32U => v.check_unop(ValType.I32, ValType.F64)?
+            Op.F64ConvertI64S | Op.F64ConvertI64U | Op.F64ReinterpretI64 => {
+                v.check_unop(ValType.I64, ValType.F64)?
+            }
+            Op.F64PromoteF32 => v.check_unop(ValType.F32, ValType.F64)?
+
+            // --- Bulk memory (0xFC) ---
+            Op.MemoryInit { data_idx, mem_idx } => {
+                if mem_idx.to_u64() >= ctx.memory_count {
+                    fail ValidationError { message: "unknown memory" }
+                }
+                if !ctx.has_data_count || data_idx.to_u64() >= ctx.data_len {
+                    fail ValidationError { message: "unknown data segment" }
+                }
+                let _ = v.pop_val_expect(.Some(ValType.I32))?
+                let _ = v.pop_val_expect(.Some(ValType.I32))?
+                let _ = v.pop_val_expect(.Some(ValType.I32))?
+            }
+            Op.DataDrop { data_idx } => {
+                if !ctx.has_data_count || data_idx.to_u64() >= ctx.data_len {
+                    fail ValidationError { message: "unknown data segment" }
+                }
+            }
+            Op.MemoryCopy { dst_mem, src_mem } => {
+                if dst_mem.to_u64() >= ctx.memory_count || src_mem.to_u64() >= ctx.memory_count {
+                    fail ValidationError { message: "unknown memory" }
+                }
+                let _ = v.pop_val_expect(.Some(ValType.I32))?
+                let _ = v.pop_val_expect(.Some(ValType.I32))?
+                let _ = v.pop_val_expect(.Some(ValType.I32))?
+            }
+            Op.MemoryFill { mem_idx } => {
+                if mem_idx.to_u64() >= ctx.memory_count {
+                    fail ValidationError { message: "unknown memory" }
+                }
+                let _ = v.pop_val_expect(.Some(ValType.I32))?
+                let _ = v.pop_val_expect(.Some(ValType.I32))?
+                let _ = v.pop_val_expect(.Some(ValType.I32))?
+            }
+
+            // --- SIMD (0xFD) ---
+            Op.V128Load { align, .. } => v.check_load(ctx.memory_count, align, 4, ValType.V128)?
+            Op.V128Load32Splat { align, .. } => v.check_load(ctx.memory_count, align, 2, ValType.V128)?
+            Op.V128Load64Zero { align, .. } => v.check_load(ctx.memory_count, align, 3, ValType.V128)?
+            Op.V128Load64Lane { align, lane, .. } => {
+                check_mem_align(ctx.memory_count, align, 3)?
+                if lane >= 2 {
+                    fail ValidationError { message: "invalid lane index" }
+                }
+                let _ = v.pop_val_expect(.Some(ValType.V128))?
+                let _ = v.pop_val_expect(.Some(ValType.I32))?
+                v.push_val(.Some(ValType.V128))
+            }
+            Op.V128Store { align, .. } => v.check_store(ctx.memory_count, align, 4, ValType.V128)?
+            Op.V128Store64Lane { align, lane, .. } => {
+                check_mem_align(ctx.memory_count, align, 3)?
+                if lane >= 2 {
+                    fail ValidationError { message: "invalid lane index" }
+                }
+                let _ = v.pop_val_expect(.Some(ValType.V128))?
+                let _ = v.pop_val_expect(.Some(ValType.I32))?
+            }
+            Op.V128Const { idx } => {
+                if idx.to_u64() >= f.v128_consts.len() {
+                    fail ValidationError { message: "invalid v128 constant index" }
+                }
+                v.push_val(.Some(ValType.V128))
+            }
+            Op.I8x16Shuffle { idx } => {
+                if idx.to_u64() >= f.v128_consts.len() {
+                    fail ValidationError { message: "invalid shuffle index" }
+                }
+                v.check_binop(ValType.V128, ValType.V128, ValType.V128)?
+            }
+            Op.I8x16Splat | Op.I16x8Splat | Op.I32x4Splat => {
+                v.check_unop(ValType.I32, ValType.V128)?
+            }
+            Op.I64x2Splat => v.check_unop(ValType.I64, ValType.V128)?
+            Op.I8x16ExtractLaneS { lane } | Op.I8x16ExtractLaneU { lane } => {
+                if lane >= 16 { fail ValidationError { message: "invalid lane index" } }
+                v.check_unop(ValType.V128, ValType.I32)?
+            }
+            Op.I8x16ReplaceLane { lane } => {
+                if lane >= 16 { fail ValidationError { message: "invalid lane index" } }
+                v.check_binop(ValType.V128, ValType.I32, ValType.V128)?
+            }
+            Op.I16x8ExtractLaneS { lane } | Op.I16x8ExtractLaneU { lane } => {
+                if lane >= 8 { fail ValidationError { message: "invalid lane index" } }
+                v.check_unop(ValType.V128, ValType.I32)?
+            }
+            Op.I16x8ReplaceLane { lane } => {
+                if lane >= 8 { fail ValidationError { message: "invalid lane index" } }
+                v.check_binop(ValType.V128, ValType.I32, ValType.V128)?
+            }
+            Op.I32x4ExtractLane { lane } => {
+                if lane >= 4 { fail ValidationError { message: "invalid lane index" } }
+                v.check_unop(ValType.V128, ValType.I32)?
+            }
+            Op.I32x4ReplaceLane { lane } => {
+                if lane >= 4 { fail ValidationError { message: "invalid lane index" } }
+                v.check_binop(ValType.V128, ValType.I32, ValType.V128)?
+            }
+            Op.I64x2ExtractLane { lane } => {
+                if lane >= 2 { fail ValidationError { message: "invalid lane index" } }
+                v.check_unop(ValType.V128, ValType.I64)?
+            }
+            Op.I64x2ReplaceLane { lane } => {
+                if lane >= 2 { fail ValidationError { message: "invalid lane index" } }
+                v.check_binop(ValType.V128, ValType.I64, ValType.V128)?
+            }
+            Op.V128Bitselect => {
+                let _ = v.pop_val_expect(.Some(ValType.V128))?
+                let _ = v.pop_val_expect(.Some(ValType.V128))?
+                let _ = v.pop_val_expect(.Some(ValType.V128))?
+                v.push_val(.Some(ValType.V128))
+            }
+            Op.V128AnyTrue | Op.I8x16AllTrue | Op.I8x16Bitmask => {
+                v.check_unop(ValType.V128, ValType.I32)?
+            }
+            Op.V128Not | Op.I8x16Neg | Op.I16x8ExtendLowI8x16U | Op.I16x8ExtendHighI8x16U => {
+                v.check_unop(ValType.V128, ValType.V128)?
+            }
+            Op.I8x16Shl | Op.I8x16ShrS | Op.I8x16ShrU
+            | Op.I16x8Shl | Op.I16x8ShrS | Op.I16x8ShrU
+            | Op.I32x4Shl | Op.I32x4ShrU | Op.I64x2Shl => {
+                v.check_binop(ValType.V128, ValType.I32, ValType.V128)?
+            }
+            Op.I8x16Swizzle
+            | Op.I8x16Eq | Op.I8x16Ne | Op.I8x16LtS | Op.I8x16LtU
+            | Op.I8x16GtS | Op.I8x16GtU | Op.I8x16LeS | Op.I8x16LeU
+            | Op.I8x16GeS | Op.I8x16GeU
+            | Op.V128And | Op.V128Andnot | Op.V128Or | Op.V128Xor
+            | Op.I8x16Add | Op.I8x16Sub | Op.I8x16SubSatU
+            | Op.I8x16MinS | Op.I8x16MinU | Op.I8x16MaxS | Op.I8x16MaxU
+            | Op.I16x8Add | Op.I16x8Sub | Op.I16x8Mul
+            | Op.I32x4Add | Op.I32x4Mul | Op.I32x4DotI16x8S | Op.I64x2Add => {
+                v.check_binop(ValType.V128, ValType.V128, ValType.V128)?
+            }
+        }
+    }
+
+    if !v.ctrl_stack.is_empty() {
+        fail ValidationError { message: "unclosed control frame" }
+    }
+}

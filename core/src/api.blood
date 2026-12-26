@@ -67,13 +67,6 @@ pub fn run_json(raw: str) -> str {
     std.json.encode(run(req))
 }
 
-priv fn validate_module_stub(m: Module, strict_wasm1: bool) -> () fails { ValidationError } {
-    if strict_wasm1 && m.memories.len() > 1 {
-        fail ValidationError { message: "multiple memories" }
-    }
-    ()
-}
-
 pub fn run(req: RunRequest) -> RunResponse {
     let bytes = try {
         decode_hex(req.wasm_hex)?
@@ -96,7 +89,7 @@ pub fn run(req: RunRequest) -> RunResponse {
     }
 
     try {
-        validate_module_stub(module, req.strict_wasm1)?
+        validate_module(module, req.strict_wasm1)?
     } catch {
         ValidationError { message } => {
             return RunResponse { ok: false, trap_kind: "validation_error", error: message }
