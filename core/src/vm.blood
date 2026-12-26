@@ -47,6 +47,17 @@ priv fn require_cur_mem0(mem0: Option<u64>) -> u64 fails { Trap } {
     m_addr
 }
 
+priv fn resolve_wasi_mem_addr(store: Store, caller_inst_idx: u32) -> Option<u64> {
+    let idx = caller_inst_idx.to_u64()
+    if idx >= store.instances.len() {
+        return .None
+    }
+    if store.instances[idx].exports.lookup("memory") is .Some(ExportTarget.Memory { addr }) {
+        return .Some(addr.to_u64())
+    }
+    inst_mem0_addr(store, idx)
+}
+
 priv fn dispatch_host_func(
     mut store: Store,
     kind: HostFuncKind,
@@ -56,10 +67,31 @@ priv fn dispatch_host_func(
     match kind {
         HostFuncKind.SpectestPrint => []
         HostFuncKind.Wasi { name } => {
-            let _ = store
-            let _ = caller_inst_idx
-            let _ = args
-            fail Trap { kind: "unimplemented", message: "WASI host not attached: $name" }
+            let wasi_opt = std.mem.replace(mut store.wasi, .None)
+            let .Some(wasi_state) = wasi_opt else {
+                fail Trap { kind: "unimplemented", message: "WASI host not attached: $name" }
+            }
+            let mem_addr_opt = resolve_wasi_mem_addr(store, caller_inst_idx)
+            let res = try {
+                match mem_addr_opt {
+                    .Some(m_addr) => wasi_state.call(name, args, mut store.memories[m_addr].mem)?
+                    .None => {
+                        if name == "proc_exit" || name == "sched_yield" {
+                            let dummy_mem = LinearMemory.new(0, .Some(0))?
+                            wasi_state.call(name, args, mut dummy_mem)?
+                        } else {
+                            fail Trap { kind: "out_of_bounds_memory", message: "WASI guest has no linear memory" }
+                        }
+                    }
+                }
+            } catch {
+                Trap { kind: trap_kind, message } => {
+                    store.wasi = .Some(wasi_state)
+                    fail Trap { kind: trap_kind, message }
+                }
+            }
+            store.wasi = .Some(wasi_state)
+            res
         }
     }
 }

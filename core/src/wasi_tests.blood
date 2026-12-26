@@ -721,3 +721,46 @@ test "wasi fd_readdir pagination, fd_renumber, fd_allocate, set_times, and dir r
     // ENOSYS stub returns NOSYS
     assert expect_errno(w.call("sock_shutdown", [i32_val(0), i32_val(0)], mut mem)?) == WASI_ERRNO_NOSYS
 }
+
+test "wasi end-to-end execution through Store and RunRequest JSON API" {
+    // Module importing wasi_snapshot_preview1.fd_write + proc_exit, writing "HI\n" to fd=1 and exiting 7:
+    // (module
+    //   (import "wasi_snapshot_preview1" "fd_write" (func $fd_write (param i32 i32 i32 i32) (result i32)))
+    //   (import "wasi_snapshot_preview1" "proc_exit" (func $proc_exit (param i32)))
+    //   (memory (export "memory") 1)
+    //   (data (i32.const 16) "HI\n")
+    //   (func (export "_start")
+    //     (i32.store (i32.const 0) (i32.const 16))
+    //     (i32.store (i32.const 4) (i32.const 3))
+    //     (drop (call $fd_write (i32.const 1) (i32.const 0) (i32.const 1) (i32.const 8)))
+    //     (call $proc_exit (i32.const 7))))
+    let wasi_hex = "0061736d0100000001100360047f7f7f7f017f60017f0060000002460216776173695f736e617073686f745f70726576696577310866645f7772697465000016776173695f736e617073686f745f70726576696577310970726f635f657869740001030201020503010001071302066d656d6f72790200065f737461727400020a21011f004100411036020041044103360200410141004101410810001a410710010b0b09010041100b0348490a"
+
+    let r = run(RunRequest {
+        wasm_hex: wasi_hex.clone()
+        mode: "run"
+        wasi: .Some(JsonWasiConfig {
+            enabled: true
+            args: ["demo.wasm"]
+            preopens: ["."]
+            files: [JsonWasiFile { path: "note.txt", data_hex: "6f6b", writable: true }]
+        })
+    })
+    assert r.ok
+    assert r.wasi_exited
+    assert r.exit_code == 7
+    assert r.stdout_hex == "48490a"
+    assert r.stderr_hex == ""
+    assert r.vfs_files.len() == 1
+    assert r.vfs_files[0].path == "note.txt"
+    assert r.vfs_files[0].data_hex == "6f6b"
+
+    // Without WASI enabled, instantiating fails cleanly with unlinkable
+    let r_no_wasi = run(RunRequest {
+        wasm_hex: wasi_hex
+        mode: "run"
+        export: "_start"
+    })
+    assert !r_no_wasi.ok
+    assert r_no_wasi.trap_kind == "unlinkable"
+}

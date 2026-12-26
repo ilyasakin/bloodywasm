@@ -97,8 +97,16 @@ pub fn run_json(raw: str) -> str {
 }
 
 pub fn run(req: RunRequest) -> RunResponse {
+    let wasi_cfg_opt = try {
+        build_wasi_config(req.wasi)?
+    } catch {
+        Trap { kind, message } => {
+            return RunResponse { ok: false, trap_kind: kind, error: message }
+        }
+    }
+
     if req.mode == "script" {
-        let store = Store.new(req.max_steps)
+        let store = create_store(req.max_steps, wasi_cfg_opt)
         return run_store_actions(mut store, req)
     }
 
@@ -135,7 +143,7 @@ pub fn run(req: RunRequest) -> RunResponse {
     }
 
     if req.mode == "session" {
-        return run_session(module, req)
+        return run_session(module, req, wasi_cfg_opt)
     }
 
     if req.mode != "run" {
@@ -151,34 +159,138 @@ pub fn run(req: RunRequest) -> RunResponse {
         }
     }
 
-    let inst = try {
-        Instance.instantiate(module, req.max_steps)?
-    } catch {
-        Trap { kind, message } => {
-            return RunResponse { ok: false, trap_kind: kind, error: message }
-        }
-    }
-    let out = try {
-        inst.invoke(req.export, vals)?
-    } catch {
-        Trap { kind, message } => {
-            return RunResponse { ok: false, trap_kind: kind, error: message, steps: inst.store.steps }
-        }
-    }
-    RunResponse {
-        ok: true
-        results: vals_to_json(out)
-        steps: inst.store.steps
-    }
-}
-
-priv fn run_session(module: Module, req: RunRequest) -> RunResponse {
-    let store = Store.new(req.max_steps)
+    let store = create_store(req.max_steps, wasi_cfg_opt)
     let _ = try {
         store.instantiate(module, "")?
     } catch {
         Trap { kind, message } => {
-            return RunResponse { ok: false, trap_kind: kind, error: message, steps: store.steps }
+            if kind == "proc_exit" && store.has_wasi() {
+                return finish_wasi_response(store, true, [], [], "", "")
+            }
+            return finish_wasi_response(store, false, [], [], kind, message)
+        }
+    }
+    let export_name = if req.export.is_empty() && store.has_wasi() {
+        "_start"
+    } else {
+        req.export
+    }
+    let out = try {
+        store.invoke("", export_name, vals)?
+    } catch {
+        Trap { kind, message } => {
+            if kind == "proc_exit" && store.has_wasi() {
+                return finish_wasi_response(store, true, [], [], "", "")
+            }
+            return finish_wasi_response(store, false, [], [], kind, message)
+        }
+    }
+    finish_wasi_response(store, true, vals_to_json(out), [], "", "")
+}
+
+priv fn create_store(max_steps: u64, wasi_cfg_opt: Option<WasiConfig>) -> Store {
+    match wasi_cfg_opt {
+        .Some(cfg) => Store.new_with_wasi(max_steps, cfg)
+        .None => Store.new(max_steps)
+    }
+}
+
+priv fn build_wasi_config(wasi_opt: Option<JsonWasiConfig>) -> Option<WasiConfig> fails { Trap } {
+    let .Some(jc) = wasi_opt else {
+        return .None
+    }
+    if !jc.enabled {
+        return .None
+    }
+    let stdin_bytes: Vec<u8> = if jc.stdin_hex.is_empty() {
+        []
+    } else {
+        try {
+            decode_hex(jc.stdin_hex)?
+        } catch {
+            DecodeError { message } => fail Trap { kind: "bad_request", message: "bad wasi stdin_hex: $message" }
+        }
+    }
+    let files: Vec<WasiFile> = []
+    for jf in jc.files {
+        let data: Vec<u8> = if jf.data_hex.is_empty() {
+            []
+        } else {
+            try {
+                decode_hex(jf.data_hex)?
+            } catch {
+                DecodeError { message } => fail Trap { kind: "bad_request", message: "bad wasi file data_hex: $message" }
+            }
+        }
+        files.push(WasiFile {
+            path: jf.path.clone()
+            data
+            writable: jf.writable
+        })
+    }
+    .Some(WasiConfig {
+        args: jc.args.clone()
+        env: jc.env.clone()
+        stdin: stdin_bytes
+        preopens: jc.preopens.clone()
+        files
+        clock_realtime_ns: jc.clock_realtime_ns
+        clock_monotonic_ns: jc.clock_monotonic_ns
+        random_seed: jc.random_seed
+    })
+}
+
+priv fn finish_wasi_response(
+    store: Store,
+    ok: bool,
+    results: Vec<JsonVal>,
+    action_results: Vec<ActionResult>,
+    trap_kind: str,
+    error: str,
+) -> RunResponse {
+    if !store.has_wasi() {
+        return RunResponse {
+            ok
+            results: results.clone()
+            action_results: action_results.clone()
+            trap_kind: trap_kind.clone()
+            error: error.clone()
+            steps: store.steps
+        }
+    }
+    let vfs_files: Vec<JsonWasiFile> = []
+    for f in store.wasi_vfs_snapshot() {
+        vfs_files.push(JsonWasiFile {
+            path: f.path.clone()
+            data_hex: encode_hex(f.data)
+            writable: f.writable
+        })
+    }
+    RunResponse {
+        ok
+        results: results.clone()
+        action_results: action_results.clone()
+        trap_kind: trap_kind.clone()
+        error: error.clone()
+        steps: store.steps
+        wasi_exited: store.wasi_has_exited()
+        exit_code: store.wasi_exit_code()
+        stdout_hex: encode_hex(store.wasi_stdout())
+        stderr_hex: encode_hex(store.wasi_stderr())
+        vfs_files
+    }
+}
+
+priv fn run_session(module: Module, req: RunRequest, wasi_cfg_opt: Option<WasiConfig>) -> RunResponse {
+    let store = create_store(req.max_steps, wasi_cfg_opt)
+    let _ = try {
+        store.instantiate(module, "")?
+    } catch {
+        Trap { kind, message } => {
+            if kind == "proc_exit" && store.has_wasi() {
+                return finish_wasi_response(store, true, [], [], "", "")
+            }
+            return finish_wasi_response(store, false, [], [], kind, message)
         }
     }
     run_store_actions(mut store, req)
@@ -325,6 +437,14 @@ priv fn run_store_actions(mut store: Store, req: RunRequest) -> RunResponse {
                 .Some(store.invoke(act.module_name, act.export, parsed)?)
             } catch {
                 Trap { kind, message } => {
+                    if kind == "proc_exit" && store.has_wasi() {
+                        action_results.push(ActionResult {
+                            ok: true
+                            steps: store.steps - before_steps
+                        })
+                        raw_results.push([])
+                        break
+                    }
                     action_results.push(ActionResult {
                         ok: false
                         trap_kind: kind
@@ -435,11 +555,7 @@ priv fn run_store_actions(mut store: Store, req: RunRequest) -> RunResponse {
         }
     }
 
-    RunResponse {
-        ok: true
-        action_results
-        steps: store.steps
-    }
+    finish_wasi_response(store, true, [], action_results, "", "")
 }
 
 priv fn resolve_u32_param(
