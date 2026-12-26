@@ -7,6 +7,26 @@ pub struct JsonVal {
 }
 
 @derive(std.Json)
+pub struct JsonWasiFile {
+    path: str
+    data_hex: str
+    writable: bool = true
+}
+
+@derive(std.Json)
+pub struct JsonWasiConfig {
+    enabled: bool = false
+    args: Vec<str> = []
+    env: Vec<str> = []
+    stdin_hex: str = ""
+    preopens: Vec<str> = []
+    files: Vec<JsonWasiFile> = []
+    clock_realtime_ns: u64 = 1700000000000000000
+    clock_monotonic_ns: u64 = 1000000
+    random_seed: u64 = 11400714819323198485
+}
+
+@derive(std.Json)
 pub struct SessionAction {
     op: str
     export: str = ""
@@ -18,6 +38,9 @@ pub struct SessionAction {
     len: u32 = 0
     len_from_step: i32 = -1
     len_from_idx: u32 = 0
+    wasm_hex: str = ""
+    module_name: str = ""
+    as_name: str = ""
 }
 
 @derive(std.Json)
@@ -32,7 +55,7 @@ pub struct ActionResult {
 
 @derive(std.Json)
 pub struct RunRequest {
-    wasm_hex: str
+    wasm_hex: str = ""
     mode: str = "run"
     strict_wasm1: bool = false
     export: str = ""
@@ -40,6 +63,7 @@ pub struct RunRequest {
     actions: Vec<SessionAction> = []
     stop_on_trap: bool = false
     max_steps: u64 = 10000000
+    wasi: Option<JsonWasiConfig> = .None
 }
 
 @derive(std.Json)
@@ -50,6 +74,11 @@ pub struct RunResponse {
     trap_kind: str = ""
     error: str = ""
     steps: u64 = 0
+    wasi_exited: bool = false
+    exit_code: u32 = 0
+    stdout_hex: str = ""
+    stderr_hex: str = ""
+    vfs_files: Vec<JsonWasiFile> = []
 }
 
 pub fn run_json(raw: str) -> str {
@@ -68,6 +97,11 @@ pub fn run_json(raw: str) -> str {
 }
 
 pub fn run(req: RunRequest) -> RunResponse {
+    if req.mode == "script" {
+        let store = Store.new(req.max_steps)
+        return run_store_actions(mut store, req)
+    }
+
     let bytes = try {
         decode_hex(req.wasm_hex)?
     } catch {
@@ -128,31 +162,150 @@ pub fn run(req: RunRequest) -> RunResponse {
         inst.invoke(req.export, vals)?
     } catch {
         Trap { kind, message } => {
-            return RunResponse { ok: false, trap_kind: kind, error: message, steps: inst.steps }
+            return RunResponse { ok: false, trap_kind: kind, error: message, steps: inst.store.steps }
         }
     }
     RunResponse {
         ok: true
         results: vals_to_json(out)
-        steps: inst.steps
+        steps: inst.store.steps
     }
 }
 
 priv fn run_session(module: Module, req: RunRequest) -> RunResponse {
-    let inst = try {
-        Instance.instantiate(module, req.max_steps)?
+    let store = Store.new(req.max_steps)
+    let _ = try {
+        store.instantiate(module, "")?
     } catch {
         Trap { kind, message } => {
-            return RunResponse { ok: false, trap_kind: kind, error: message }
+            return RunResponse { ok: false, trap_kind: kind, error: message, steps: store.steps }
         }
     }
+    run_store_actions(mut store, req)
+}
 
+priv fn decode_and_validate_hex(wasm_hex: str, strict_wasm1: bool) -> Module fails { Trap } {
+    let bytes = try {
+        decode_hex(wasm_hex)?
+    } catch {
+        DecodeError { message } => fail Trap { kind: "decode_error", message }
+    }
+    let cfg = DecodeConfig { strict_wasm1 }
+    let module = try {
+        decode_module_with_config(bytes, cfg)?
+    } catch {
+        DecodeError { message } => fail Trap { kind: "decode_error", message }
+    }
+    try {
+        validate_module(module, strict_wasm1)?
+    } catch {
+        ValidationError { message } => fail Trap { kind: "validation_error", message }
+    }
+    module
+}
+
+priv fn run_store_actions(mut store: Store, req: RunRequest) -> RunResponse {
     let action_results: Vec<ActionResult> = []
     let raw_results: Vec<Vec<Val>> = []
 
     for act in req.actions {
-        let before_steps = inst.steps
-        if act.op == "invoke" {
+        let before_steps = store.steps
+        if act.op == "decode" {
+            let ok_dec = try {
+                let bytes = try {
+                    decode_hex(act.wasm_hex)?
+                } catch {
+                    DecodeError { message } => fail Trap { kind: "decode_error", message }
+                }
+                let cfg = DecodeConfig { strict_wasm1: req.strict_wasm1 }
+                let _ = try {
+                    decode_module_with_config(bytes, cfg)?
+                } catch {
+                    DecodeError { message } => fail Trap { kind: "decode_error", message }
+                }
+                true
+            } catch {
+                Trap { kind, message } => {
+                    action_results.push(ActionResult {
+                        ok: false
+                        trap_kind: kind
+                        error: message
+                        steps: 0
+                    })
+                    raw_results.push([])
+                    if req.stop_on_trap { break }
+                    false
+                }
+            }
+            if ok_dec {
+                action_results.push(ActionResult { ok: true, steps: 0 })
+                raw_results.push([])
+            }
+        } else if act.op == "validate" {
+            let ok_val = try {
+                let _ = decode_and_validate_hex(act.wasm_hex, req.strict_wasm1)?
+                true
+            } catch {
+                Trap { kind, message } => {
+                    action_results.push(ActionResult {
+                        ok: false
+                        trap_kind: kind
+                        error: message
+                        steps: 0
+                    })
+                    raw_results.push([])
+                    if req.stop_on_trap { break }
+                    false
+                }
+            }
+            if ok_val {
+                action_results.push(ActionResult { ok: true, steps: 0 })
+                raw_results.push([])
+            }
+        } else if act.op == "instantiate" {
+            let ok_inst = try {
+                let module = decode_and_validate_hex(act.wasm_hex, req.strict_wasm1)?
+                let _ = store.instantiate(module, act.module_name)?
+                true
+            } catch {
+                Trap { kind, message } => {
+                    action_results.push(ActionResult {
+                        ok: false
+                        trap_kind: kind
+                        error: message
+                        steps: store.steps - before_steps
+                    })
+                    raw_results.push([])
+                    if req.stop_on_trap { break }
+                    false
+                }
+            }
+            if ok_inst {
+                action_results.push(ActionResult { ok: true, steps: store.steps - before_steps })
+                raw_results.push([])
+            }
+        } else if act.op == "register" {
+            let ok_reg = try {
+                store.register(act.as_name, act.module_name)?
+                true
+            } catch {
+                Trap { kind, message } => {
+                    action_results.push(ActionResult {
+                        ok: false
+                        trap_kind: kind
+                        error: message
+                        steps: 0
+                    })
+                    raw_results.push([])
+                    if req.stop_on_trap { break }
+                    false
+                }
+            }
+            if ok_reg {
+                action_results.push(ActionResult { ok: true, steps: 0 })
+                raw_results.push([])
+            }
+        } else if act.op == "invoke" {
             let parsed = try {
                 parse_args(act.args, raw_results)?
             } catch {
@@ -169,14 +322,14 @@ priv fn run_session(module: Module, req: RunRequest) -> RunResponse {
                 }
             }
             let out_opt: Option<Vec<Val>> = try {
-                .Some(inst.invoke(act.export, parsed)?)
+                .Some(store.invoke(act.module_name, act.export, parsed)?)
             } catch {
                 Trap { kind, message } => {
                     action_results.push(ActionResult {
                         ok: false
                         trap_kind: kind
                         error: message
-                        steps: inst.steps - before_steps
+                        steps: store.steps - before_steps
                     })
                     raw_results.push([])
                     if req.stop_on_trap { break }
@@ -187,13 +340,13 @@ priv fn run_session(module: Module, req: RunRequest) -> RunResponse {
                 action_results.push(ActionResult {
                     ok: true
                     results: vals_to_json(out)
-                    steps: inst.steps - before_steps
+                    steps: store.steps - before_steps
                 })
                 raw_results.push(out)
             }
         } else if act.op == "get_global" {
             let g_opt: Option<Val> = try {
-                .Some(inst.get_global(act.export)?)
+                .Some(store.get_global(act.module_name, act.export)?)
             } catch {
                 Trap { kind, message } => {
                     action_results.push(ActionResult {
@@ -224,10 +377,7 @@ priv fn run_session(module: Module, req: RunRequest) -> RunResponse {
                 } catch {
                     DecodeError { message } => fail Trap { kind: "bad_arg", message }
                 }
-                if inst.memories.is_empty() {
-                    fail Trap { kind: "out_of_bounds_memory", message: "no linear memory" }
-                }
-                inst.memories[0].write_slice(addr, bytes)?
+                store.mem_write(act.module_name, addr, bytes)?
                 true
             } catch {
                 Trap { kind, message } => {
@@ -250,10 +400,7 @@ priv fn run_session(module: Module, req: RunRequest) -> RunResponse {
             let read_opt: Option<str> = try {
                 let addr = resolve_u32_param(act.addr, act.addr_from_step, act.addr_from_idx, raw_results, false)?
                 let len = resolve_u32_param(act.len, act.len_from_step, act.len_from_idx, raw_results, true)?
-                if inst.memories.is_empty() {
-                    fail Trap { kind: "out_of_bounds_memory", message: "no linear memory" }
-                }
-                let slice = inst.memories[0].read_slice(addr, len)?
+                let slice = store.mem_read(act.module_name, addr, len)?
                 .Some(encode_hex(slice))
             } catch {
                 Trap { kind, message } => {
@@ -291,7 +438,7 @@ priv fn run_session(module: Module, req: RunRequest) -> RunResponse {
     RunResponse {
         ok: true
         action_results
-        steps: inst.steps
+        steps: store.steps
     }
 }
 

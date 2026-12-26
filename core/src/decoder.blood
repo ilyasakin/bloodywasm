@@ -806,6 +806,8 @@ priv fn decode_simd_op(
         16 => Op.I16x8Splat
         17 => Op.I32x4Splat
         18 => Op.I64x2Splat
+        19 => Op.F32x4Splat
+        20 => Op.F64x2Splat
         21 => Op.I8x16ExtractLaneS { lane: read_lane(mut c, 16)? }
         22 => Op.I8x16ExtractLaneU { lane: read_lane(mut c, 16)? }
         23 => Op.I8x16ReplaceLane { lane: read_lane(mut c, 16)? }
@@ -816,6 +818,10 @@ priv fn decode_simd_op(
         28 => Op.I32x4ReplaceLane { lane: read_lane(mut c, 4)? }
         29 => Op.I64x2ExtractLane { lane: read_lane(mut c, 2)? }
         30 => Op.I64x2ReplaceLane { lane: read_lane(mut c, 2)? }
+        31 => Op.F32x4ExtractLane { lane: read_lane(mut c, 4)? }
+        32 => Op.F32x4ReplaceLane { lane: read_lane(mut c, 4)? }
+        33 => Op.F64x2ExtractLane { lane: read_lane(mut c, 2)? }
+        34 => Op.F64x2ReplaceLane { lane: read_lane(mut c, 2)? }
         35 => Op.I8x16Eq
         36 => Op.I8x16Ne
         37 => Op.I8x16LtS
@@ -833,10 +839,40 @@ priv fn decode_simd_op(
         81 => Op.V128Xor
         82 => Op.V128Bitselect
         83 => Op.V128AnyTrue
+        84 => {
+            let (align, offset) = read_memarg(mut c)?
+            let lane = read_lane(mut c, 16)?
+            Op.V128Load8Lane { align, offset, lane }
+        }
+        85 => {
+            let (align, offset) = read_memarg(mut c)?
+            let lane = read_lane(mut c, 8)?
+            Op.V128Load16Lane { align, offset, lane }
+        }
+        86 => {
+            let (align, offset) = read_memarg(mut c)?
+            let lane = read_lane(mut c, 4)?
+            Op.V128Load32Lane { align, offset, lane }
+        }
         87 => {
             let (align, offset) = read_memarg(mut c)?
             let lane = read_lane(mut c, 2)?
             Op.V128Load64Lane { align, offset, lane }
+        }
+        88 => {
+            let (align, offset) = read_memarg(mut c)?
+            let lane = read_lane(mut c, 16)?
+            Op.V128Store8Lane { align, offset, lane }
+        }
+        89 => {
+            let (align, offset) = read_memarg(mut c)?
+            let lane = read_lane(mut c, 8)?
+            Op.V128Store16Lane { align, offset, lane }
+        }
+        90 => {
+            let (align, offset) = read_memarg(mut c)?
+            let lane = read_lane(mut c, 4)?
+            Op.V128Store32Lane { align, offset, lane }
         }
         91 => {
             let (align, offset) = read_memarg(mut c)?
@@ -854,11 +890,16 @@ priv fn decode_simd_op(
         97 => Op.I8x16Neg
         99 => Op.I8x16AllTrue
         100 => Op.I8x16Bitmask
+        101 => Op.I8x16NarrowI16x8S
+        102 => Op.I8x16NarrowI16x8U
         107 => Op.I8x16Shl
         108 => Op.I8x16ShrS
         109 => Op.I8x16ShrU
         110 => Op.I8x16Add
+        111 => Op.I8x16AddSatS
+        112 => Op.I8x16AddSatU
         113 => Op.I8x16Sub
+        114 => Op.I8x16SubSatS
         115 => Op.I8x16SubSatU
         118 => Op.I8x16MinS
         119 => Op.I8x16MinU

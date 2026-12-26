@@ -9,232 +9,13 @@ struct Label {
 }
 
 struct Frame {
+    inst_idx: u64
     func_idx: u64
     result_count: u64
     locals: Vec<Val>
     labels: Vec<Label>
     stack_base: u64
     pc: u64
-}
-
-@derive(Copy, Eq)
-enum HostFuncKind {
-    SpectestPrint
-}
-
-@derive(Copy)
-struct HostFunc {
-    type_idx: u32
-    kind: HostFuncKind
-}
-
-pub struct TableInst {
-    elems: Vec<Option<u32>>
-    max: Option<u32>
-}
-
-pub struct Instance {
-    module: Module
-    imported_funcs: Vec<HostFunc>
-    tables: Vec<TableInst>
-    memories: Vec<LinearMemory>
-    globals: Vec<Val>
-    data_segments: Vec<Option<Vec<u8>>>
-    steps: u64
-    max_steps: u64
-    max_call_depth: u64
-}
-
-pub fn Instance.instantiate(module: Module, max_steps: u64) -> Instance fails { Trap } {
-    let imported_funcs: Vec<HostFunc> = []
-    let tables: Vec<TableInst> = []
-    let memories: Vec<LinearMemory> = []
-    let globals: Vec<Val> = []
-
-    // 1. Link imports (built-in spectest host environment)
-    for imp in module.imports {
-        resolve_import(
-            module,
-            imp,
-            mut imported_funcs,
-            mut tables,
-            mut memories,
-            mut globals,
-        )?
-    }
-
-    // 2. Allocate module-defined tables & memories
-    for tt in module.tables {
-        let init_len = tt.limits.min.to_u64()
-        if init_len > 1000000 {
-            fail Trap { kind: "out_of_memory", message: "initial table size exceeds host limit" }
-        }
-        let elems: Vec<Option<u32>> = Vec.filled<Option<u32>>(init_len, .None)
-        tables.push(TableInst { elems, max: tt.limits.max })
-    }
-    for ml in module.memories {
-        memories.push(LinearMemory.new(ml.min, ml.max)?)
-    }
-
-    // 3. Evaluate module-defined globals
-    for g in module.globals {
-        let val = eval_const_expr(g.init, globals)?
-        globals.push(val)
-    }
-
-    // 4. Evaluate and bounds-check ALL active elem segments BEFORE writing
-    let elem_offsets: Vec<u64> = []
-    for seg in module.elems {
-        if seg.passive {
-            elem_offsets.push(0)
-            continue
-        }
-        let tidx = seg.table_idx.to_u64()
-        if tidx >= tables.len() {
-            fail Trap { kind: "out_of_bounds_table", message: "invalid table index in element segment" }
-        }
-        let off_val = eval_const_expr(seg.offset_expr, globals)?
-        let off = match off_val {
-            Val.I32 { v } => i32_to_u32_bits(v).to_u64()
-            _ => fail Trap { kind: "type_mismatch", message: "element segment offset must be i32" }
-        }
-        let tlen = tables[tidx].elems.len()
-        if seg.func_idxs.len() > tlen || off > tlen - seg.func_idxs.len() {
-            fail Trap { kind: "unlinkable", message: "elements segment does not fit" }
-        }
-        elem_offsets.push(off)
-    }
-
-    // 5. Evaluate and bounds-check ALL active data segments BEFORE writing
-    let data_offsets: Vec<u64> = []
-    for seg in module.data {
-        if seg.passive {
-            data_offsets.push(0)
-            continue
-        }
-        let midx = seg.mem_index.to_u64()
-        if midx >= memories.len() {
-            fail Trap { kind: "unlinkable", message: "invalid memory index in data segment" }
-        }
-        let off_val = eval_const_expr(seg.offset_expr, globals)?
-        let off = match off_val {
-            Val.I32 { v } => i32_to_u32_bits(v).to_u64()
-            _ => fail Trap { kind: "type_mismatch", message: "data segment offset must be i32" }
-        }
-        let mlen = memories[midx].byte_len()
-        if seg.bytes.len() > mlen || off > mlen - seg.bytes.len() {
-            fail Trap { kind: "unlinkable", message: "data segment does not fit" }
-        }
-        data_offsets.push(off)
-    }
-
-    // 6. Initialize tables from active elem segments
-    for i in 0..module.elems.len() {
-        let seg = module.elems[i]
-        if seg.passive {
-            continue
-        }
-        let tidx = seg.table_idx.to_u64()
-        let off = elem_offsets[i]
-        for j in 0..seg.func_idxs.len() {
-            tables[tidx].elems[off + j] = .Some(seg.func_idxs[j])
-        }
-    }
-
-    // 7. Initialize memories from active data segments & build runtime data segment table
-    let data_segments: Vec<Option<Vec<u8>>> = []
-    for i in 0..module.data.len() {
-        let seg = module.data[i]
-        if seg.passive {
-            data_segments.push(.Some(seg.bytes.clone()))
-        } else {
-            let midx = seg.mem_index.to_u64()
-            let off = data_offsets[i]
-            memories[midx].init_bytes(off.to_u32(), seg.bytes)?
-            data_segments.push(.None)
-        }
-    }
-
-    let inst = Instance {
-        module: module.clone()
-        imported_funcs
-        tables
-        memories
-        globals
-        data_segments
-        steps: 0
-        max_steps
-        max_call_depth: 512
-    }
-
-    // 8. Run start function if present
-    if inst.module.start is .Some(start_idx) {
-        let _ = inst.call_func(start_idx, [])?
-    }
-
-    inst
-}
-
-pub fn Instance.invoke(mut inst: Instance, export_name: str, args: Vec<Val>) -> Vec<Val> fails { Trap } {
-    let func_idx: Option<u32> = .None
-    for e in inst.module.exports {
-        if e.name == export_name && e.kind == ExportKind.Func {
-            func_idx = .Some(e.index)
-            break
-        }
-    }
-    let .Some(idx) = func_idx else {
-        fail Trap { kind: "missing_export", message: "export not found: $export_name" }
-    }
-    inst.call_func(idx, args)?
-}
-
-pub fn Instance.get_global(inst: Instance, export_name: str) -> Val fails { Trap } {
-    let g_idx: Option<u32> = .None
-    for e in inst.module.exports {
-        if e.name == export_name && e.kind == ExportKind.Global {
-            g_idx = .Some(e.index)
-            break
-        }
-    }
-    let .Some(idx) = g_idx else {
-        fail Trap { kind: "missing_export", message: "global export not found: $export_name" }
-    }
-    let gi = idx.to_u64()
-    if gi >= inst.globals.len() {
-        fail Trap { kind: "invalid_global", message: "global index out of bounds" }
-    }
-    inst.globals[gi]
-}
-
-priv fn func_type_index(inst: Instance, func_idx: u32) -> u64 fails { Trap } {
-    let idx = func_idx.to_u64()
-    let num_imp = inst.imported_funcs.len()
-    if idx < num_imp {
-        return inst.imported_funcs[idx].type_idx.to_u64()
-    }
-    let local_idx = idx - num_imp
-    if local_idx >= inst.module.funcs.len() {
-        fail Trap { kind: "invalid_func", message: "function index out of bounds" }
-    }
-    inst.module.funcs[local_idx].type_idx.to_u64()
-}
-
-priv fn func_types_equal(a: FuncType, b: FuncType) -> bool {
-    if a.params.len() != b.params.len() || a.results.len() != b.results.len() {
-        return false
-    }
-    for i in 0..a.params.len() {
-        if a.params[i] != b.params[i] {
-            return false
-        }
-    }
-    for i in 0..a.results.len() {
-        if a.results[i] != b.results[i] {
-            return false
-        }
-    }
-    true
 }
 
 priv fn block_type_arity(module: Module, bt: BlockType) -> (u64, u64) fails { Trap } {
@@ -251,22 +32,68 @@ priv fn block_type_arity(module: Module, bt: BlockType) -> (u64, u64) fails { Tr
     }
 }
 
-priv fn Instance.call_func(mut inst: Instance, entry_func_idx: u32, entry_args: Vec<Val>) -> Vec<Val> fails { Trap } {
-    let num_imp = inst.imported_funcs.len()
-    let entry_u64 = entry_func_idx.to_u64()
-    let entry_tidx = func_type_index(inst, entry_func_idx)?
-    if entry_args.len() != inst.module.types[entry_tidx].params.len() {
+priv fn inst_mem0_addr(store: Store, inst_idx: u64) -> Option<u64> {
+    if store.instances[inst_idx].mem_addrs.is_empty() {
+        .None
+    } else {
+        .Some(store.instances[inst_idx].mem_addrs[0].to_u64())
+    }
+}
+
+priv fn require_cur_mem0(mem0: Option<u64>) -> u64 fails { Trap } {
+    let .Some(m_addr) = mem0 else {
+        fail Trap { kind: "out_of_bounds_memory", message: "no linear memory" }
+    }
+    m_addr
+}
+
+priv fn dispatch_host_func(
+    mut store: Store,
+    kind: HostFuncKind,
+    caller_inst_idx: u32,
+    args: Vec<Val>,
+) -> Vec<Val> fails { Trap } {
+    match kind {
+        HostFuncKind.SpectestPrint => []
+        HostFuncKind.Wasi { name } => {
+            let _ = store
+            let _ = caller_inst_idx
+            let _ = args
+            fail Trap { kind: "unimplemented", message: "WASI host not attached: $name" }
+        }
+    }
+}
+
+pub fn Store.call_func_addr(
+    mut store: Store,
+    entry_addr: u32,
+    caller_inst_idx: u32,
+    entry_args: Vec<Val>,
+) -> Vec<Val> fails { Trap } {
+    let entry_u64 = entry_addr.to_u64()
+    if entry_u64 >= store.funcs.len() {
+        fail Trap { kind: "invalid_func", message: "function address out of bounds" }
+    }
+    if entry_args.len() != store.funcs[entry_u64].sig.params.len() {
         fail Trap { kind: "type_mismatch", message: "argument count mismatch" }
     }
-    if entry_u64 < num_imp {
-        // Built-in spectest host function (no-op returning empty)
-        return []
+    let entry_res = store.funcs[entry_u64].sig.results.len()
+    let cur_inst_idx: u64 = 0
+    let cur_fidx: u64 = 0
+    match store.funcs[entry_u64].kind {
+        StoreFuncKind.Host { kind } => {
+            return dispatch_host_func(mut store, kind.clone(), caller_inst_idx, entry_args)?
+        }
+        StoreFuncKind.Wasm { instance_idx, local_func_idx } => {
+            cur_inst_idx = instance_idx.to_u64()
+            cur_fidx = local_func_idx.to_u64()
+        }
     }
 
-    let cur_fidx = entry_u64 - num_imp
-    let cur_result_count = inst.module.types[entry_tidx].results.len()
-    let cur_locals = build_locals(entry_args, inst.module.funcs[cur_fidx].locals)
-    let cur_code_len = inst.module.funcs[cur_fidx].code.len()
+    let cur_mem0 = inst_mem0_addr(store, cur_inst_idx)
+    let cur_result_count = entry_res
+    let cur_locals = build_locals(entry_args, store.instances[cur_inst_idx].module.funcs[cur_fidx].locals)
+    let cur_code_len = store.instances[cur_inst_idx].module.funcs[cur_fidx].code.len()
     let cur_labels: Vec<Label> = [
         Label {
             is_loop: false
@@ -280,7 +107,7 @@ priv fn Instance.call_func(mut inst: Instance, entry_func_idx: u32, entry_args: 
 
     let stack: Vec<Val> = []
     let call_stack: Vec<Frame> = []
-    let call_start_steps = inst.steps
+    let call_start_steps = store.steps
 
     while true {
         let do_return = false
@@ -288,16 +115,16 @@ priv fn Instance.call_func(mut inst: Instance, entry_func_idx: u32, entry_args: 
         if cur_pc >= cur_code_len {
             do_return = true
         } else {
-            inst.steps += 1
-            if inst.max_steps > 0 && (inst.steps - call_start_steps) > inst.max_steps {
+            store.steps += 1
+            if store.max_steps > 0 && (store.steps - call_start_steps) > store.max_steps {
                 fail Trap { kind: "out_of_fuel", message: "execution step limit exceeded" }
             }
-            let op = inst.module.funcs[cur_fidx].code[cur_pc]
+            let op = store.instances[cur_inst_idx].module.funcs[cur_fidx].code[cur_pc]
             match op {
                 Op.Unreachable => fail Trap { kind: "unreachable", message: "unreachable executed" }
                 Op.Nop => { cur_pc += 1 }
                 Op.Block { bt, end_pc } => {
-                    let (n_params, n_results) = block_type_arity(inst.module, bt)?
+                    let (n_params, n_results) = block_type_arity(store.instances[cur_inst_idx].module, bt)?
                     if stack.len() < n_params {
                         fail Trap { kind: "stack_underflow", message: "value stack underflow" }
                     }
@@ -310,7 +137,7 @@ priv fn Instance.call_func(mut inst: Instance, entry_func_idx: u32, entry_args: 
                     cur_pc += 1
                 }
                 Op.Loop { bt, .. } => {
-                    let (n_params, _n_results) = block_type_arity(inst.module, bt)?
+                    let (n_params, _n_results) = block_type_arity(store.instances[cur_inst_idx].module, bt)?
                     if stack.len() < n_params {
                         fail Trap { kind: "stack_underflow", message: "value stack underflow" }
                     }
@@ -324,7 +151,7 @@ priv fn Instance.call_func(mut inst: Instance, entry_func_idx: u32, entry_args: 
                 }
                 Op.If { bt, else_pc, end_pc } => {
                     let cond = pop_i32(mut stack)?
-                    let (n_params, n_results) = block_type_arity(inst.module, bt)?
+                    let (n_params, n_results) = block_type_arity(store.instances[cur_inst_idx].module, bt)?
                     if stack.len() < n_params {
                         fail Trap { kind: "stack_underflow", message: "value stack underflow" }
                     }
@@ -379,7 +206,7 @@ priv fn Instance.call_func(mut inst: Instance, entry_func_idx: u32, entry_args: 
                 }
                 Op.BrTable { table_idx, default_depth } => {
                     let idx = i32_to_u32_bits(pop_i32(mut stack)?).to_u64()
-                    let tbl = inst.module.funcs[cur_fidx].br_tables[table_idx.to_u64()]
+                    let tbl = store.instances[cur_inst_idx].module.funcs[cur_fidx].br_tables[table_idx.to_u64()]
                     let depth = if idx < tbl.len() { tbl[idx] } else { default_depth }
                     cur_pc = branch_to(mut stack, mut cur_labels, depth)?
                     if cur_labels.is_empty() {
@@ -390,104 +217,147 @@ priv fn Instance.call_func(mut inst: Instance, entry_func_idx: u32, entry_args: 
                     do_return = true
                 }
                 Op.Call { func_idx: callee } => {
-                    let callee_tidx = func_type_index(inst, callee)?
-                    let n_params = inst.module.types[callee_tidx].params.len()
+                    let cidx = callee.to_u64()
+                    if cidx >= store.instances[cur_inst_idx].func_addrs.len() {
+                        fail Trap { kind: "invalid_func", message: "function index out of bounds" }
+                    }
+                    let callee_addr = store.instances[cur_inst_idx].func_addrs[cidx].to_u64()
+                    let n_params = store.funcs[callee_addr].sig.params.len()
+                    let next_res = store.funcs[callee_addr].sig.results.len()
                     let call_args = pop_n_vals(mut stack, n_params)?
-                    let callee_u64 = callee.to_u64()
-                    if callee_u64 < num_imp {
-                        // Built-in host import (spectest.print*)
-                        cur_pc += 1
-                    } else {
-                        if call_stack.len() + 1 >= inst.max_call_depth {
-                            fail Trap { kind: "call_stack_exhausted", message: "call stack exhausted" }
-                        }
-                        let next_fidx = callee_u64 - num_imp
-                        let next_res = inst.module.types[callee_tidx].results.len()
-                        let next_code_len = inst.module.funcs[next_fidx].code.len()
-                        let next_locals = build_locals(call_args, inst.module.funcs[next_fidx].locals)
-                        let next_stack_base = stack.len()
-                        let next_labels: Vec<Label> = [
-                            Label {
-                                is_loop: false
-                                arity: next_res
-                                stack_height: next_stack_base
-                                target_pc: if next_code_len > 0 { next_code_len - 1 } else { 0 }
+                    match store.funcs[callee_addr].kind {
+                        StoreFuncKind.Host { kind } => {
+                            let host_rets = dispatch_host_func(
+                                mut store,
+                                kind.clone(),
+                                cur_inst_idx.to_u32(),
+                                call_args,
+                            )?
+                            for rv in host_rets {
+                                stack.push(rv)
                             }
-                        ]
-                        let saved_locals = std.mem.replace(mut cur_locals, move next_locals)
-                        let saved_labels = std.mem.replace(mut cur_labels, move next_labels)
-                        call_stack.push(Frame {
-                            func_idx: cur_fidx
-                            result_count: cur_result_count
-                            locals: move saved_locals
-                            labels: move saved_labels
-                            stack_base: cur_stack_base
-                            pc: cur_pc + 1
-                        })
-                        cur_fidx = next_fidx
-                        cur_result_count = next_res
-                        cur_code_len = next_code_len
-                        cur_stack_base = next_stack_base
-                        cur_pc = 0
+                            cur_pc += 1
+                        }
+                        StoreFuncKind.Wasm { instance_idx, local_func_idx } => {
+                            if call_stack.len() + 1 >= store.max_call_depth {
+                                fail Trap { kind: "call_stack_exhausted", message: "call stack exhausted" }
+                            }
+                            let next_inst_idx = instance_idx.to_u64()
+                            let next_fidx = local_func_idx.to_u64()
+                            let next_code_len = store.instances[next_inst_idx].module.funcs[next_fidx].code.len()
+                            let next_locals = build_locals(
+                                call_args,
+                                store.instances[next_inst_idx].module.funcs[next_fidx].locals,
+                            )
+                            let next_stack_base = stack.len()
+                            let next_labels: Vec<Label> = [
+                                Label {
+                                    is_loop: false
+                                    arity: next_res
+                                    stack_height: next_stack_base
+                                    target_pc: if next_code_len > 0 { next_code_len - 1 } else { 0 }
+                                }
+                            ]
+                            let saved_locals = std.mem.replace(mut cur_locals, move next_locals)
+                            let saved_labels = std.mem.replace(mut cur_labels, move next_labels)
+                            call_stack.push(Frame {
+                                inst_idx: cur_inst_idx
+                                func_idx: cur_fidx
+                                result_count: cur_result_count
+                                locals: move saved_locals
+                                labels: move saved_labels
+                                stack_base: cur_stack_base
+                                pc: cur_pc + 1
+                            })
+                            cur_inst_idx = next_inst_idx
+                            cur_fidx = next_fidx
+                            cur_mem0 = inst_mem0_addr(store, cur_inst_idx)
+                            cur_result_count = next_res
+                            cur_code_len = next_code_len
+                            cur_stack_base = next_stack_base
+                            cur_pc = 0
+                        }
                     }
                 }
                 Op.CallIndirect { type_idx, table_idx } => {
                     let elem_idx = i32_to_u32_bits(pop_i32(mut stack)?).to_u64()
                     let tidx = table_idx.to_u64()
-                    if tidx >= inst.tables.len() {
+                    if tidx >= store.instances[cur_inst_idx].table_addrs.len() {
                         fail Trap { kind: "undefined_element", message: "table index out of bounds" }
                     }
-                    if elem_idx >= inst.tables[tidx].elems.len() {
+                    let t_addr = store.instances[cur_inst_idx].table_addrs[tidx].to_u64()
+                    if elem_idx >= store.tables[t_addr].elems.len() {
                         fail Trap { kind: "undefined_element", message: "undefined element" }
                     }
-                    let .Some(callee) = inst.tables[tidx].elems[elem_idx] else {
+                    let .Some(callee_addr_u32) = store.tables[t_addr].elems[elem_idx] else {
                         fail Trap { kind: "uninitialized_element", message: "uninitialized element" }
                     }
                     let expected_tidx = type_idx.to_u64()
-                    if expected_tidx >= inst.module.types.len() {
+                    if expected_tidx >= store.instances[cur_inst_idx].module.types.len() {
                         fail Trap { kind: "indirect_call_type_mismatch", message: "invalid type index" }
                     }
-                    let callee_tidx = func_type_index(inst, callee)?
-                    if !func_types_equal(inst.module.types[expected_tidx], inst.module.types[callee_tidx]) {
+                    let callee_addr = callee_addr_u32.to_u64()
+                    if !func_types_equal(
+                        store.instances[cur_inst_idx].module.types[expected_tidx],
+                        store.funcs[callee_addr].sig,
+                    ) {
                         fail Trap { kind: "indirect_call_type_mismatch", message: "indirect call type mismatch" }
                     }
-                    let n_params = inst.module.types[callee_tidx].params.len()
+                    let n_params = store.funcs[callee_addr].sig.params.len()
+                    let next_res = store.funcs[callee_addr].sig.results.len()
                     let call_args = pop_n_vals(mut stack, n_params)?
-                    let callee_u64 = callee.to_u64()
-                    if callee_u64 < num_imp {
-                        cur_pc += 1
-                    } else {
-                        if call_stack.len() + 1 >= inst.max_call_depth {
-                            fail Trap { kind: "call_stack_exhausted", message: "call stack exhausted" }
-                        }
-                        let next_fidx = callee_u64 - num_imp
-                        let next_res = inst.module.types[callee_tidx].results.len()
-                        let next_code_len = inst.module.funcs[next_fidx].code.len()
-                        let next_locals = build_locals(call_args, inst.module.funcs[next_fidx].locals)
-                        let next_stack_base = stack.len()
-                        let next_labels: Vec<Label> = [
-                            Label {
-                                is_loop: false
-                                arity: next_res
-                                stack_height: next_stack_base
-                                target_pc: if next_code_len > 0 { next_code_len - 1 } else { 0 }
+                    match store.funcs[callee_addr].kind {
+                        StoreFuncKind.Host { kind } => {
+                            let host_rets = dispatch_host_func(
+                                mut store,
+                                kind.clone(),
+                                cur_inst_idx.to_u32(),
+                                call_args,
+                            )?
+                            for rv in host_rets {
+                                stack.push(rv)
                             }
-                        ]
-                        let saved_locals = std.mem.replace(mut cur_locals, move next_locals)
-                        let saved_labels = std.mem.replace(mut cur_labels, move next_labels)
-                        call_stack.push(Frame {
-                            func_idx: cur_fidx
-                            result_count: cur_result_count
-                            locals: move saved_locals
-                            labels: move saved_labels
-                            stack_base: cur_stack_base
-                            pc: cur_pc + 1
-                        })
-                        cur_fidx = next_fidx
-                        cur_result_count = next_res
-                        cur_code_len = next_code_len
-                        cur_stack_base = next_stack_base
-                        cur_pc = 0
+                            cur_pc += 1
+                        }
+                        StoreFuncKind.Wasm { instance_idx, local_func_idx } => {
+                            if call_stack.len() + 1 >= store.max_call_depth {
+                                fail Trap { kind: "call_stack_exhausted", message: "call stack exhausted" }
+                            }
+                            let next_inst_idx = instance_idx.to_u64()
+                            let next_fidx = local_func_idx.to_u64()
+                            let next_code_len = store.instances[next_inst_idx].module.funcs[next_fidx].code.len()
+                            let next_locals = build_locals(
+                                call_args,
+                                store.instances[next_inst_idx].module.funcs[next_fidx].locals,
+                            )
+                            let next_stack_base = stack.len()
+                            let next_labels: Vec<Label> = [
+                                Label {
+                                    is_loop: false
+                                    arity: next_res
+                                    stack_height: next_stack_base
+                                    target_pc: if next_code_len > 0 { next_code_len - 1 } else { 0 }
+                                }
+                            ]
+                            let saved_locals = std.mem.replace(mut cur_locals, move next_locals)
+                            let saved_labels = std.mem.replace(mut cur_labels, move next_labels)
+                            call_stack.push(Frame {
+                                inst_idx: cur_inst_idx
+                                func_idx: cur_fidx
+                                result_count: cur_result_count
+                                locals: move saved_locals
+                                labels: move saved_labels
+                                stack_base: cur_stack_base
+                                pc: cur_pc + 1
+                            })
+                            cur_inst_idx = next_inst_idx
+                            cur_fidx = next_fidx
+                            cur_mem0 = inst_mem0_addr(store, cur_inst_idx)
+                            cur_result_count = next_res
+                            cur_code_len = next_code_len
+                            cur_stack_base = next_stack_base
+                            cur_pc = 0
+                        }
                     }
                 }
                 Op.Drop => { let _ = pop_val(mut stack)?; cur_pc += 1 }
@@ -501,92 +371,100 @@ priv fn Instance.call_func(mut inst: Instance, entry_func_idx: u32, entry_args: 
                 Op.LocalGet { idx } => { stack.push(cur_locals[idx.to_u64()]); cur_pc += 1 }
                 Op.LocalSet { idx } => { cur_locals[idx.to_u64()] = pop_val(mut stack)?; cur_pc += 1 }
                 Op.LocalTee { idx } => { cur_locals[idx.to_u64()] = peek_val(stack)?; cur_pc += 1 }
-                Op.GlobalGet { idx } => { stack.push(inst.globals[idx.to_u64()]); cur_pc += 1 }
-                Op.GlobalSet { idx } => { inst.globals[idx.to_u64()] = pop_val(mut stack)?; cur_pc += 1 }
+                Op.GlobalGet { idx } => {
+                    let g_addr = store.instances[cur_inst_idx].global_addrs[idx.to_u64()].to_u64()
+                    stack.push(store.globals[g_addr].val)
+                    cur_pc += 1
+                }
+                Op.GlobalSet { idx } => {
+                    let g_addr = store.instances[cur_inst_idx].global_addrs[idx.to_u64()].to_u64()
+                    store.globals[g_addr].val = pop_val(mut stack)?
+                    cur_pc += 1
+                }
 
                 // --- Memory loads ---
                 Op.I32Load { offset, .. } => {
                     let addr = pop_mem_addr(mut stack, offset)?
-                    require_mem0(inst)?
-                    stack.push(Val.I32 { v: inst.memories[0].load_i32(addr)? })
+                    let m_addr = require_cur_mem0(cur_mem0)?
+                    stack.push(Val.I32 { v: store.memories[m_addr].mem.load_i32(addr)? })
                     cur_pc += 1
                 }
                 Op.I64Load { offset, .. } => {
                     let addr = pop_mem_addr(mut stack, offset)?
-                    require_mem0(inst)?
-                    stack.push(Val.I64 { v: inst.memories[0].load_i64(addr)? })
+                    let m_addr = require_cur_mem0(cur_mem0)?
+                    stack.push(Val.I64 { v: store.memories[m_addr].mem.load_i64(addr)? })
                     cur_pc += 1
                 }
                 Op.F32Load { offset, .. } => {
                     let addr = pop_mem_addr(mut stack, offset)?
-                    require_mem0(inst)?
-                    stack.push(Val.F32 { bits: inst.memories[0].load_f32_bits(addr)? })
+                    let m_addr = require_cur_mem0(cur_mem0)?
+                    stack.push(Val.F32 { bits: store.memories[m_addr].mem.load_f32_bits(addr)? })
                     cur_pc += 1
                 }
                 Op.F64Load { offset, .. } => {
                     let addr = pop_mem_addr(mut stack, offset)?
-                    require_mem0(inst)?
-                    stack.push(Val.F64 { bits: inst.memories[0].load_f64_bits(addr)? })
+                    let m_addr = require_cur_mem0(cur_mem0)?
+                    stack.push(Val.F64 { bits: store.memories[m_addr].mem.load_f64_bits(addr)? })
                     cur_pc += 1
                 }
                 Op.I32Load8S { offset, .. } => {
                     let addr = pop_mem_addr(mut stack, offset)?
-                    require_mem0(inst)?
-                    stack.push(Val.I32 { v: inst.memories[0].load_i32_8s(addr)? })
+                    let m_addr = require_cur_mem0(cur_mem0)?
+                    stack.push(Val.I32 { v: store.memories[m_addr].mem.load_i32_8s(addr)? })
                     cur_pc += 1
                 }
                 Op.I32Load8U { offset, .. } => {
                     let addr = pop_mem_addr(mut stack, offset)?
-                    require_mem0(inst)?
-                    stack.push(Val.I32 { v: inst.memories[0].load_i32_8u(addr)? })
+                    let m_addr = require_cur_mem0(cur_mem0)?
+                    stack.push(Val.I32 { v: store.memories[m_addr].mem.load_i32_8u(addr)? })
                     cur_pc += 1
                 }
                 Op.I32Load16S { offset, .. } => {
                     let addr = pop_mem_addr(mut stack, offset)?
-                    require_mem0(inst)?
-                    stack.push(Val.I32 { v: inst.memories[0].load_i32_16s(addr)? })
+                    let m_addr = require_cur_mem0(cur_mem0)?
+                    stack.push(Val.I32 { v: store.memories[m_addr].mem.load_i32_16s(addr)? })
                     cur_pc += 1
                 }
                 Op.I32Load16U { offset, .. } => {
                     let addr = pop_mem_addr(mut stack, offset)?
-                    require_mem0(inst)?
-                    stack.push(Val.I32 { v: inst.memories[0].load_i32_16u(addr)? })
+                    let m_addr = require_cur_mem0(cur_mem0)?
+                    stack.push(Val.I32 { v: store.memories[m_addr].mem.load_i32_16u(addr)? })
                     cur_pc += 1
                 }
                 Op.I64Load8S { offset, .. } => {
                     let addr = pop_mem_addr(mut stack, offset)?
-                    require_mem0(inst)?
-                    stack.push(Val.I64 { v: inst.memories[0].load_i64_8s(addr)? })
+                    let m_addr = require_cur_mem0(cur_mem0)?
+                    stack.push(Val.I64 { v: store.memories[m_addr].mem.load_i64_8s(addr)? })
                     cur_pc += 1
                 }
                 Op.I64Load8U { offset, .. } => {
                     let addr = pop_mem_addr(mut stack, offset)?
-                    require_mem0(inst)?
-                    stack.push(Val.I64 { v: inst.memories[0].load_i64_8u(addr)? })
+                    let m_addr = require_cur_mem0(cur_mem0)?
+                    stack.push(Val.I64 { v: store.memories[m_addr].mem.load_i64_8u(addr)? })
                     cur_pc += 1
                 }
                 Op.I64Load16S { offset, .. } => {
                     let addr = pop_mem_addr(mut stack, offset)?
-                    require_mem0(inst)?
-                    stack.push(Val.I64 { v: inst.memories[0].load_i64_16s(addr)? })
+                    let m_addr = require_cur_mem0(cur_mem0)?
+                    stack.push(Val.I64 { v: store.memories[m_addr].mem.load_i64_16s(addr)? })
                     cur_pc += 1
                 }
                 Op.I64Load16U { offset, .. } => {
                     let addr = pop_mem_addr(mut stack, offset)?
-                    require_mem0(inst)?
-                    stack.push(Val.I64 { v: inst.memories[0].load_i64_16u(addr)? })
+                    let m_addr = require_cur_mem0(cur_mem0)?
+                    stack.push(Val.I64 { v: store.memories[m_addr].mem.load_i64_16u(addr)? })
                     cur_pc += 1
                 }
                 Op.I64Load32S { offset, .. } => {
                     let addr = pop_mem_addr(mut stack, offset)?
-                    require_mem0(inst)?
-                    stack.push(Val.I64 { v: inst.memories[0].load_i64_32s(addr)? })
+                    let m_addr = require_cur_mem0(cur_mem0)?
+                    stack.push(Val.I64 { v: store.memories[m_addr].mem.load_i64_32s(addr)? })
                     cur_pc += 1
                 }
                 Op.I64Load32U { offset, .. } => {
                     let addr = pop_mem_addr(mut stack, offset)?
-                    require_mem0(inst)?
-                    stack.push(Val.I64 { v: inst.memories[0].load_i64_32u(addr)? })
+                    let m_addr = require_cur_mem0(cur_mem0)?
+                    stack.push(Val.I64 { v: store.memories[m_addr].mem.load_i64_32u(addr)? })
                     cur_pc += 1
                 }
 
@@ -594,75 +472,75 @@ priv fn Instance.call_func(mut inst: Instance, entry_func_idx: u32, entry_args: 
                 Op.I32Store { offset, .. } => {
                     let v = pop_i32(mut stack)?
                     let addr = pop_mem_addr(mut stack, offset)?
-                    require_mem0(inst)?
-                    inst.memories[0].store_i32(addr, v)?
+                    let m_addr = require_cur_mem0(cur_mem0)?
+                    store.memories[m_addr].mem.store_i32(addr, v)?
                     cur_pc += 1
                 }
                 Op.I64Store { offset, .. } => {
                     let v = pop_i64(mut stack)?
                     let addr = pop_mem_addr(mut stack, offset)?
-                    require_mem0(inst)?
-                    inst.memories[0].store_i64(addr, v)?
+                    let m_addr = require_cur_mem0(cur_mem0)?
+                    store.memories[m_addr].mem.store_i64(addr, v)?
                     cur_pc += 1
                 }
                 Op.F32Store { offset, .. } => {
                     let bits = pop_f32(mut stack)?
                     let addr = pop_mem_addr(mut stack, offset)?
-                    require_mem0(inst)?
-                    inst.memories[0].store_f32_bits(addr, bits)?
+                    let m_addr = require_cur_mem0(cur_mem0)?
+                    store.memories[m_addr].mem.store_f32_bits(addr, bits)?
                     cur_pc += 1
                 }
                 Op.F64Store { offset, .. } => {
                     let bits = pop_f64(mut stack)?
                     let addr = pop_mem_addr(mut stack, offset)?
-                    require_mem0(inst)?
-                    inst.memories[0].store_f64_bits(addr, bits)?
+                    let m_addr = require_cur_mem0(cur_mem0)?
+                    store.memories[m_addr].mem.store_f64_bits(addr, bits)?
                     cur_pc += 1
                 }
                 Op.I32Store8 { offset, .. } => {
                     let v = pop_i32(mut stack)?
                     let addr = pop_mem_addr(mut stack, offset)?
-                    require_mem0(inst)?
-                    inst.memories[0].store_u8(addr, (i32_to_u32_bits(v) & 0xFF).to_u8())?
+                    let m_addr = require_cur_mem0(cur_mem0)?
+                    store.memories[m_addr].mem.store_u8(addr, (i32_to_u32_bits(v) & 0xFF).to_u8())?
                     cur_pc += 1
                 }
                 Op.I32Store16 { offset, .. } => {
                     let v = pop_i32(mut stack)?
                     let addr = pop_mem_addr(mut stack, offset)?
-                    require_mem0(inst)?
-                    inst.memories[0].store_u16(addr, (i32_to_u32_bits(v) & 0xFFFF).to_u16())?
+                    let m_addr = require_cur_mem0(cur_mem0)?
+                    store.memories[m_addr].mem.store_u16(addr, (i32_to_u32_bits(v) & 0xFFFF).to_u16())?
                     cur_pc += 1
                 }
                 Op.I64Store8 { offset, .. } => {
                     let v = pop_i64(mut stack)?
                     let addr = pop_mem_addr(mut stack, offset)?
-                    require_mem0(inst)?
-                    inst.memories[0].store_u8(addr, (i64_to_u64_bits(v) & 0xFF).to_u8())?
+                    let m_addr = require_cur_mem0(cur_mem0)?
+                    store.memories[m_addr].mem.store_u8(addr, (i64_to_u64_bits(v) & 0xFF).to_u8())?
                     cur_pc += 1
                 }
                 Op.I64Store16 { offset, .. } => {
                     let v = pop_i64(mut stack)?
                     let addr = pop_mem_addr(mut stack, offset)?
-                    require_mem0(inst)?
-                    inst.memories[0].store_u16(addr, (i64_to_u64_bits(v) & 0xFFFF).to_u16())?
+                    let m_addr = require_cur_mem0(cur_mem0)?
+                    store.memories[m_addr].mem.store_u16(addr, (i64_to_u64_bits(v) & 0xFFFF).to_u16())?
                     cur_pc += 1
                 }
                 Op.I64Store32 { offset, .. } => {
                     let v = pop_i64(mut stack)?
                     let addr = pop_mem_addr(mut stack, offset)?
-                    require_mem0(inst)?
-                    inst.memories[0].store_u32(addr, (i64_to_u64_bits(v) & 0xFFFF_FFFF).to_u32())?
+                    let m_addr = require_cur_mem0(cur_mem0)?
+                    store.memories[m_addr].mem.store_u32(addr, (i64_to_u64_bits(v) & 0xFFFF_FFFF).to_u32())?
                     cur_pc += 1
                 }
                 Op.MemorySize { .. } => {
-                    require_mem0(inst)?
-                    stack.push(Val.I32 { v: u32_bits_to_i32(inst.memories[0].size_pages()) })
+                    let m_addr = require_cur_mem0(cur_mem0)?
+                    stack.push(Val.I32 { v: u32_bits_to_i32(store.memories[m_addr].mem.size_pages()) })
                     cur_pc += 1
                 }
                 Op.MemoryGrow { .. } => {
                     let delta = i32_to_u32_bits(pop_i32(mut stack)?)
-                    require_mem0(inst)?
-                    stack.push(Val.I32 { v: inst.memories[0].grow(delta) })
+                    let m_addr = require_cur_mem0(cur_mem0)?
+                    stack.push(Val.I32 { v: store.memories[m_addr].mem.grow(delta) })
                     cur_pc += 1
                 }
 
@@ -875,138 +753,189 @@ priv fn Instance.call_func(mut inst: Instance, entry_func_idx: u32, entry_args: 
                 Op.I64TruncSatF64U => { let a = pop_f64(mut stack)?; stack.push(Val.I64 { v: i64_trunc_sat_f64_u(a) }); cur_pc += 1 }
                 Op.MemoryInit { data_idx, .. } => {
                     let n = i32_to_u32_bits(pop_i32(mut stack)?).to_u64()
-                    let s = i32_to_u32_bits(pop_i32(mut stack)?).to_u64()
+                    let src = i32_to_u32_bits(pop_i32(mut stack)?).to_u64()
                     let d = i32_to_u32_bits(pop_i32(mut stack)?).to_u64()
-                    require_mem0(inst)?
+                    let m_addr = require_cur_mem0(cur_mem0)?
                     let di = data_idx.to_u64()
-                    if di >= inst.data_segments.len() {
+                    if di >= store.instances[cur_inst_idx].data_segments.len() {
                         fail Trap { kind: "out_of_bounds_memory", message: "invalid data segment index" }
                     }
-                    let seg_len: u64 = match inst.data_segments[di] {
+                    let seg_len: u64 = match store.instances[cur_inst_idx].data_segments[di] {
                         .Some(b) => b.len()
                         .None => 0
                     }
-                    if n > seg_len || s > seg_len - n {
+                    if n > seg_len || src > seg_len - n {
                         fail Trap { kind: "out_of_bounds_memory", message: "out of bounds memory access" }
                     }
-                    inst.memories[0].check_range(d, n)?
-                    if inst.data_segments[di] is .Some(b) {
-                        for i in 0..n {
-                            inst.memories[0].data[d + i] = b[s + i]
+                    store.memories[m_addr].mem.check_range(d, n)?
+                    if n > 0 {
+                        if store.instances[cur_inst_idx].data_segments[di] is .Some(b) {
+                            let bytes_copy = b.clone()
+                            for i in 0..n {
+                                store.memories[m_addr].mem.data[d + i] = bytes_copy[src + i]
+                            }
                         }
                     }
                     cur_pc += 1
                 }
                 Op.DataDrop { data_idx } => {
                     let di = data_idx.to_u64()
-                    if di < inst.data_segments.len() {
-                        inst.data_segments[di] = .None
+                    if di < store.instances[cur_inst_idx].data_segments.len() {
+                        store.instances[cur_inst_idx].data_segments[di] = .None
                     }
                     cur_pc += 1
                 }
                 Op.MemoryCopy { .. } => {
                     let n = i32_to_u32_bits(pop_i32(mut stack)?)
-                    let s = i32_to_u32_bits(pop_i32(mut stack)?)
+                    let src = i32_to_u32_bits(pop_i32(mut stack)?)
                     let d = i32_to_u32_bits(pop_i32(mut stack)?)
-                    require_mem0(inst)?
-                    inst.memories[0].copy_within(d, s, n)?
+                    let m_addr = require_cur_mem0(cur_mem0)?
+                    store.memories[m_addr].mem.copy_within(d, src, n)?
                     cur_pc += 1
                 }
                 Op.MemoryFill { .. } => {
                     let n = i32_to_u32_bits(pop_i32(mut stack)?)
                     let val = (i32_to_u32_bits(pop_i32(mut stack)?) & 0xFF).to_u8()
                     let d = i32_to_u32_bits(pop_i32(mut stack)?)
-                    require_mem0(inst)?
-                    inst.memories[0].fill(d, val, n)?
+                    let m_addr = require_cur_mem0(cur_mem0)?
+                    store.memories[m_addr].mem.fill(d, val, n)?
                     cur_pc += 1
                 }
 
                 // --- SIMD (0xFD) ---
                 Op.V128Load { offset, .. } => {
                     let addr = pop_mem_addr(mut stack, offset)?
-                    require_mem0(inst)?
-                    let v = inst.memories[0].load_v128(addr)?
+                    let m_addr = require_cur_mem0(cur_mem0)?
+                    let v = store.memories[m_addr].mem.load_v128(addr)?
                     stack.push(Val.V128 { lo: v.lo, hi: v.hi })
                     cur_pc += 1
                 }
                 Op.V128Load8Splat { offset, .. } => {
                     let addr = pop_mem_addr(mut stack, offset)?
-                    require_mem0(inst)?
-                    let b = inst.memories[0].load_u8(addr)?.to_u64()
+                    let m_addr = require_cur_mem0(cur_mem0)?
+                    let b = store.memories[m_addr].mem.load_u8(addr)?.to_u64()
                     let word = b | (b << 8) | (b << 16) | (b << 24) | (b << 32) | (b << 40) | (b << 48) | (b << 56)
                     stack.push(Val.V128 { lo: word, hi: word })
                     cur_pc += 1
                 }
                 Op.V128Load16Splat { offset, .. } => {
                     let addr = pop_mem_addr(mut stack, offset)?
-                    require_mem0(inst)?
-                    let h = inst.memories[0].load_u16(addr)?.to_u64()
+                    let m_addr = require_cur_mem0(cur_mem0)?
+                    let h = store.memories[m_addr].mem.load_u16(addr)?.to_u64()
                     let word = h | (h << 16) | (h << 32) | (h << 48)
                     stack.push(Val.V128 { lo: word, hi: word })
                     cur_pc += 1
                 }
                 Op.V128Load32Splat { offset, .. } => {
                     let addr = pop_mem_addr(mut stack, offset)?
-                    require_mem0(inst)?
-                    let w = inst.memories[0].load_u32(addr)?.to_u64()
+                    let m_addr = require_cur_mem0(cur_mem0)?
+                    let w = store.memories[m_addr].mem.load_u32(addr)?.to_u64()
                     let word = w | (w << 32)
                     stack.push(Val.V128 { lo: word, hi: word })
                     cur_pc += 1
                 }
                 Op.V128Load64Splat { offset, .. } => {
                     let addr = pop_mem_addr(mut stack, offset)?
-                    require_mem0(inst)?
-                    let w = inst.memories[0].load_u64(addr)?
+                    let m_addr = require_cur_mem0(cur_mem0)?
+                    let w = store.memories[m_addr].mem.load_u64(addr)?
                     stack.push(Val.V128 { lo: w, hi: w })
                     cur_pc += 1
                 }
                 Op.V128Store { offset, .. } => {
                     let v = pop_v128(mut stack)?
                     let addr = pop_mem_addr(mut stack, offset)?
-                    require_mem0(inst)?
-                    inst.memories[0].store_v128(addr, v)?
+                    let m_addr = require_cur_mem0(cur_mem0)?
+                    store.memories[m_addr].mem.store_v128(addr, v)?
                     cur_pc += 1
                 }
                 Op.V128Load32Zero { offset, .. } => {
                     let addr = pop_mem_addr(mut stack, offset)?
-                    require_mem0(inst)?
-                    let lo = inst.memories[0].load_u32(addr)?.to_u64()
+                    let m_addr = require_cur_mem0(cur_mem0)?
+                    let lo = store.memories[m_addr].mem.load_u32(addr)?.to_u64()
                     stack.push(Val.V128 { lo, hi: 0 })
                     cur_pc += 1
                 }
                 Op.V128Load64Zero { offset, .. } => {
                     let addr = pop_mem_addr(mut stack, offset)?
-                    require_mem0(inst)?
-                    let lo = inst.memories[0].load_u64(addr)?
+                    let m_addr = require_cur_mem0(cur_mem0)?
+                    let lo = store.memories[m_addr].mem.load_u64(addr)?
                     stack.push(Val.V128 { lo, hi: 0 })
+                    cur_pc += 1
+                }
+                Op.V128Load8Lane { offset, lane, .. } => {
+                    let v = pop_v128(mut stack)?
+                    let addr = pop_mem_addr(mut stack, offset)?
+                    let m_addr = require_cur_mem0(cur_mem0)?
+                    let b = store.memories[m_addr].mem.load_u8(addr)?
+                    let out = v128_set_u8(v, lane, b)
+                    stack.push(Val.V128 { lo: out.lo, hi: out.hi })
+                    cur_pc += 1
+                }
+                Op.V128Load16Lane { offset, lane, .. } => {
+                    let v = pop_v128(mut stack)?
+                    let addr = pop_mem_addr(mut stack, offset)?
+                    let m_addr = require_cur_mem0(cur_mem0)?
+                    let h = store.memories[m_addr].mem.load_u16(addr)?
+                    let out = v128_set_u16(v, lane, h)
+                    stack.push(Val.V128 { lo: out.lo, hi: out.hi })
+                    cur_pc += 1
+                }
+                Op.V128Load32Lane { offset, lane, .. } => {
+                    let v = pop_v128(mut stack)?
+                    let addr = pop_mem_addr(mut stack, offset)?
+                    let m_addr = require_cur_mem0(cur_mem0)?
+                    let w = store.memories[m_addr].mem.load_u32(addr)?
+                    let out = v128_set_u32(v, lane, w)
+                    stack.push(Val.V128 { lo: out.lo, hi: out.hi })
                     cur_pc += 1
                 }
                 Op.V128Load64Lane { offset, lane, .. } => {
                     let v = pop_v128(mut stack)?
                     let addr = pop_mem_addr(mut stack, offset)?
-                    require_mem0(inst)?
-                    let x = inst.memories[0].load_u64(addr)?
+                    let m_addr = require_cur_mem0(cur_mem0)?
+                    let x = store.memories[m_addr].mem.load_u64(addr)?
                     let out = if lane == 0 { V128Bits { lo: x, hi: v.hi } } else { V128Bits { lo: v.lo, hi: x } }
                     stack.push(Val.V128 { lo: out.lo, hi: out.hi })
+                    cur_pc += 1
+                }
+                Op.V128Store8Lane { offset, lane, .. } => {
+                    let v = pop_v128(mut stack)?
+                    let addr = pop_mem_addr(mut stack, offset)?
+                    let m_addr = require_cur_mem0(cur_mem0)?
+                    store.memories[m_addr].mem.store_u8(addr, v128_get_u8(v, lane))?
+                    cur_pc += 1
+                }
+                Op.V128Store16Lane { offset, lane, .. } => {
+                    let v = pop_v128(mut stack)?
+                    let addr = pop_mem_addr(mut stack, offset)?
+                    let m_addr = require_cur_mem0(cur_mem0)?
+                    store.memories[m_addr].mem.store_u16(addr, v128_get_u16(v, lane))?
+                    cur_pc += 1
+                }
+                Op.V128Store32Lane { offset, lane, .. } => {
+                    let v = pop_v128(mut stack)?
+                    let addr = pop_mem_addr(mut stack, offset)?
+                    let m_addr = require_cur_mem0(cur_mem0)?
+                    store.memories[m_addr].mem.store_u32(addr, v128_get_u32(v, lane))?
                     cur_pc += 1
                 }
                 Op.V128Store64Lane { offset, lane, .. } => {
                     let v = pop_v128(mut stack)?
                     let addr = pop_mem_addr(mut stack, offset)?
-                    require_mem0(inst)?
+                    let m_addr = require_cur_mem0(cur_mem0)?
                     let x = if lane == 0 { v.lo } else { v.hi }
-                    inst.memories[0].store_u64(addr, x)?
+                    store.memories[m_addr].mem.store_u64(addr, x)?
                     cur_pc += 1
                 }
                 Op.V128Const { idx } => {
-                    let v = inst.module.funcs[cur_fidx].v128_consts[idx.to_u64()]
+                    let v = store.instances[cur_inst_idx].module.funcs[cur_fidx].v128_consts[idx.to_u64()]
                     stack.push(Val.V128 { lo: v.lo, hi: v.hi })
                     cur_pc += 1
                 }
                 Op.I8x16Shuffle { idx } => {
                     let b = pop_v128(mut stack)?
                     let a = pop_v128(mut stack)?
-                    let lanes = inst.module.funcs[cur_fidx].v128_consts[idx.to_u64()]
+                    let lanes = store.instances[cur_inst_idx].module.funcs[cur_fidx].v128_consts[idx.to_u64()]
                     let out = simd_i8x16_shuffle(a, b, lanes)
                     stack.push(Val.V128 { lo: out.lo, hi: out.hi })
                     cur_pc += 1
@@ -1038,6 +967,17 @@ priv fn Instance.call_func(mut inst: Instance, entry_func_idx: u32, entry_args: 
                 }
                 Op.I64x2Splat => {
                     let w = i64_to_u64_bits(pop_i64(mut stack)?)
+                    stack.push(Val.V128 { lo: w, hi: w })
+                    cur_pc += 1
+                }
+                Op.F32x4Splat => {
+                    let w = pop_f32(mut stack)?.to_u64()
+                    let word = w | (w << 32)
+                    stack.push(Val.V128 { lo: word, hi: word })
+                    cur_pc += 1
+                }
+                Op.F64x2Splat => {
+                    let w = pop_f64(mut stack)?
                     stack.push(Val.V128 { lo: w, hi: w })
                     cur_pc += 1
                 }
@@ -1102,6 +1042,31 @@ priv fn Instance.call_func(mut inst: Instance, entry_func_idx: u32, entry_args: 
                     stack.push(Val.V128 { lo: out.lo, hi: out.hi })
                     cur_pc += 1
                 }
+                Op.F32x4ExtractLane { lane } => {
+                    let v = pop_v128(mut stack)?
+                    stack.push(Val.F32 { bits: v128_get_u32(v, lane) })
+                    cur_pc += 1
+                }
+                Op.F32x4ReplaceLane { lane } => {
+                    let x = pop_f32(mut stack)?
+                    let v = pop_v128(mut stack)?
+                    let out = v128_set_u32(v, lane, x)
+                    stack.push(Val.V128 { lo: out.lo, hi: out.hi })
+                    cur_pc += 1
+                }
+                Op.F64x2ExtractLane { lane } => {
+                    let v = pop_v128(mut stack)?
+                    let w = if lane == 0 { v.lo } else { v.hi }
+                    stack.push(Val.F64 { bits: w })
+                    cur_pc += 1
+                }
+                Op.F64x2ReplaceLane { lane } => {
+                    let x = pop_f64(mut stack)?
+                    let v = pop_v128(mut stack)?
+                    let out = if lane == 0 { V128Bits { lo: x, hi: v.hi } } else { V128Bits { lo: v.lo, hi: x } }
+                    stack.push(Val.V128 { lo: out.lo, hi: out.hi })
+                    cur_pc += 1
+                }
                 Op.I8x16Eq => { let (a, b) = pop2_v128(mut stack)?; let o = simd_i8x16_cmp(a, b, 0); stack.push(Val.V128 { lo: o.lo, hi: o.hi }); cur_pc += 1 }
                 Op.I8x16Ne => { let (a, b) = pop2_v128(mut stack)?; let o = simd_i8x16_cmp(a, b, 1); stack.push(Val.V128 { lo: o.lo, hi: o.hi }); cur_pc += 1 }
                 Op.I8x16LtS => { let (a, b) = pop2_v128(mut stack)?; let o = simd_i8x16_cmp(a, b, 2); stack.push(Val.V128 { lo: o.lo, hi: o.hi }); cur_pc += 1 }
@@ -1148,6 +1113,18 @@ priv fn Instance.call_func(mut inst: Instance, entry_func_idx: u32, entry_args: 
                     stack.push(Val.I32 { v: simd_i8x16_bitmask(v) })
                     cur_pc += 1
                 }
+                Op.I8x16NarrowI16x8S => {
+                    let (a, b) = pop2_v128(mut stack)?
+                    let o = simd_i8x16_narrow_i16x8(a, b, true)
+                    stack.push(Val.V128 { lo: o.lo, hi: o.hi })
+                    cur_pc += 1
+                }
+                Op.I8x16NarrowI16x8U => {
+                    let (a, b) = pop2_v128(mut stack)?
+                    let o = simd_i8x16_narrow_i16x8(a, b, false)
+                    stack.push(Val.V128 { lo: o.lo, hi: o.hi })
+                    cur_pc += 1
+                }
                 Op.I8x16Shl => {
                     let sh = i32_to_u32_bits(pop_i32(mut stack)?) & 7
                     let v = pop_v128(mut stack)?
@@ -1170,7 +1147,10 @@ priv fn Instance.call_func(mut inst: Instance, entry_func_idx: u32, entry_args: 
                     cur_pc += 1
                 }
                 Op.I8x16Add => { let (a, b) = pop2_v128(mut stack)?; let o = simd_i8x16_binop(a, b, 0); stack.push(Val.V128 { lo: o.lo, hi: o.hi }); cur_pc += 1 }
+                Op.I8x16AddSatS => { let (a, b) = pop2_v128(mut stack)?; let o = simd_i8x16_binop(a, b, 7); stack.push(Val.V128 { lo: o.lo, hi: o.hi }); cur_pc += 1 }
+                Op.I8x16AddSatU => { let (a, b) = pop2_v128(mut stack)?; let o = simd_i8x16_binop(a, b, 8); stack.push(Val.V128 { lo: o.lo, hi: o.hi }); cur_pc += 1 }
                 Op.I8x16Sub => { let (a, b) = pop2_v128(mut stack)?; let o = simd_i8x16_binop(a, b, 1); stack.push(Val.V128 { lo: o.lo, hi: o.hi }); cur_pc += 1 }
+                Op.I8x16SubSatS => { let (a, b) = pop2_v128(mut stack)?; let o = simd_i8x16_binop(a, b, 9); stack.push(Val.V128 { lo: o.lo, hi: o.hi }); cur_pc += 1 }
                 Op.I8x16SubSatU => { let (a, b) = pop2_v128(mut stack)?; let o = simd_i8x16_binop(a, b, 2); stack.push(Val.V128 { lo: o.lo, hi: o.hi }); cur_pc += 1 }
                 Op.I8x16MinS => { let (a, b) = pop2_v128(mut stack)?; let o = simd_i8x16_binop(a, b, 3); stack.push(Val.V128 { lo: o.lo, hi: o.hi }); cur_pc += 1 }
                 Op.I8x16MinU => { let (a, b) = pop2_v128(mut stack)?; let o = simd_i8x16_binop(a, b, 4); stack.push(Val.V128 { lo: o.lo, hi: o.hi }); cur_pc += 1 }
@@ -1322,9 +1302,11 @@ priv fn Instance.call_func(mut inst: Instance, entry_func_idx: u32, entry_args: 
             let caller = call_stack.pop() catch {
                 NotFound {} => return ret_vals
             }
+            cur_inst_idx = caller.inst_idx
             cur_fidx = caller.func_idx
+            cur_mem0 = inst_mem0_addr(store, cur_inst_idx)
             cur_result_count = caller.result_count
-            cur_code_len = inst.module.funcs[cur_fidx].code.len()
+            cur_code_len = store.instances[cur_inst_idx].module.funcs[cur_fidx].code.len()
             cur_locals = caller.locals
             cur_labels = caller.labels
             cur_stack_base = caller.stack_base
@@ -1338,122 +1320,7 @@ priv fn Instance.call_func(mut inst: Instance, entry_func_idx: u32, entry_args: 
     []
 }
 
-// --- Instantiation & Host Import Helpers ---
-
-priv fn eval_const_expr(ops: Vec<Op>, globals: Vec<Val>) -> Val fails { Trap } {
-    if ops.is_empty() {
-        fail Trap { kind: "type_mismatch", message: "empty constant expression" }
-    }
-    match ops[0] {
-        Op.I32Const { v } => Val.I32 { v }
-        Op.I64Const { v } => Val.I64 { v }
-        Op.F32Const { bits } => Val.F32 { bits }
-        Op.F64Const { bits } => Val.F64 { bits }
-        Op.GlobalGet { idx } => {
-            let gi = idx.to_u64()
-            if gi >= globals.len() {
-                fail Trap { kind: "invalid_global", message: "global index out of bounds in const expr" }
-            }
-            globals[gi]
-        }
-        _ => fail Trap { kind: "type_mismatch", message: "unsupported constant expression" }
-    }
-}
-
-priv fn limits_compatible(req: Limits, actual: Limits) -> bool {
-    if actual.min < req.min {
-        return false
-    }
-    match req.max {
-        .None => true
-        .Some(req_max) => match actual.max {
-            .None => false
-            .Some(act_max) => act_max <= req_max
-        }
-    }
-}
-
-priv fn resolve_import(
-    module: Module,
-    imp: ImportEntry,
-    mut imported_funcs: Vec<HostFunc>,
-    mut tables: Vec<TableInst>,
-    mut memories: Vec<LinearMemory>,
-    mut globals: Vec<Val>,
-) -> () fails { Trap } {
-    if imp.module != "spectest" {
-        fail Trap { kind: "unlinkable", message: "unknown import: ${imp.module}.${imp.name}" }
-    }
-    match imp.desc {
-        ImportDesc.Func { type_idx } => {
-            let ti = type_idx.to_u64()
-            if ti >= module.types.len() {
-                fail Trap { kind: "unlinkable", message: "invalid import function type" }
-            }
-            let ft = module.types[ti]
-            let expected: Option<FuncType> = if imp.name == "print" {
-                .Some(FuncType { params: [], results: [] })
-            } else if imp.name == "print_i32" {
-                .Some(FuncType { params: [ValType.I32], results: [] })
-            } else if imp.name == "print_i64" {
-                .Some(FuncType { params: [ValType.I64], results: [] })
-            } else if imp.name == "print_f32" {
-                .Some(FuncType { params: [ValType.F32], results: [] })
-            } else if imp.name == "print_f64" {
-                .Some(FuncType { params: [ValType.F64], results: [] })
-            } else if imp.name == "print_i32_f32" {
-                .Some(FuncType { params: [ValType.I32, ValType.F32], results: [] })
-            } else if imp.name == "print_f64_f64" {
-                .Some(FuncType { params: [ValType.F64, ValType.F64], results: [] })
-            } else {
-                .None
-            }
-            let .Some(exp_ft) = expected else {
-                fail Trap { kind: "unlinkable", message: "unknown import: spectest.${imp.name}" }
-            }
-            if !func_types_equal(ft, exp_ft) {
-                fail Trap { kind: "unlinkable", message: "incompatible import type" }
-            }
-            imported_funcs.push(HostFunc { type_idx, kind: HostFuncKind.SpectestPrint })
-        }
-        ImportDesc.Table { tt } => {
-            if imp.name != "table" {
-                fail Trap { kind: "unlinkable", message: "unknown import: spectest.${imp.name}" }
-            }
-            let host_limits = Limits { min: 10, max: .Some(20) }
-            if !limits_compatible(tt.limits, host_limits) {
-                fail Trap { kind: "unlinkable", message: "incompatible import type" }
-            }
-            tables.push(TableInst { elems: Vec.filled<Option<u32>>(10, .None), max: .Some(20) })
-        }
-        ImportDesc.Memory { limits } => {
-            if imp.name != "memory" {
-                fail Trap { kind: "unlinkable", message: "unknown import: spectest.${imp.name}" }
-            }
-            let host_limits = Limits { min: 1, max: .Some(2) }
-            if !limits_compatible(limits, host_limits) {
-                fail Trap { kind: "unlinkable", message: "incompatible import type" }
-            }
-            memories.push(LinearMemory.new(1, .Some(2))?)
-        }
-        ImportDesc.Global { gt } => {
-            if gt.mutable {
-                fail Trap { kind: "unlinkable", message: "incompatible import type" }
-            }
-            if imp.name == "global_i32" && gt.val_type == ValType.I32 {
-                globals.push(Val.I32 { v: 666 })
-            } else if imp.name == "global_i64" && gt.val_type == ValType.I64 {
-                globals.push(Val.I64 { v: 666 })
-            } else if imp.name == "global_f32" && gt.val_type == ValType.F32 {
-                globals.push(Val.F32 { bits: 0x4426_A666 })
-            } else if imp.name == "global_f64" && gt.val_type == ValType.F64 {
-                globals.push(Val.F64 { bits: 0x4084_D4CC_CCCC_CCCD })
-            } else {
-                fail Trap { kind: "unlinkable", message: "incompatible or unknown import: spectest.${imp.name}" }
-            }
-        }
-    }
-}
+// --- Frame & Stack Helpers ---
 
 priv fn build_locals(args: Vec<Val>, decls: Vec<ValType>) -> Vec<Val> {
     let locals = Vec.with_capacity<Val>(args.len() + decls.len())
@@ -1464,12 +1331,6 @@ priv fn build_locals(args: Vec<Val>, decls: Vec<ValType>) -> Vec<Val> {
         locals.push(zero_val(lvt))
     }
     locals
-}
-
-priv fn require_mem0(inst: Instance) -> () fails { Trap } {
-    if inst.memories.is_empty() {
-        fail Trap { kind: "out_of_bounds_memory", message: "no linear memory" }
-    }
 }
 
 priv fn pop_mem_addr(mut stack: Vec<Val>, offset: u32) -> u64 fails { Trap } {
@@ -1840,9 +1701,39 @@ priv fn simd_i8x16_binop(a: V128Bits, b: V128Bits, kind: u8) -> V128Bits {
             3 => if as_i < bs_i { au.to_u8() } else { bu.to_u8() }
             4 => if au < bu { au.to_u8() } else { bu.to_u8() }
             5 => if as_i > bs_i { au.to_u8() } else { bu.to_u8() }
-            _ => if au > bu { au.to_u8() } else { bu.to_u8() }
+            6 => if au > bu { au.to_u8() } else { bu.to_u8() }
+            7 => {
+                let sum = as_i + bs_i
+                let clamped = if sum < -128 { -128 } else if sum > 127 { 127 } else { sum }
+                (i32_to_u32_bits(clamped) & 0xFF).to_u8()
+            }
+            8 => {
+                let sum = au + bu
+                if sum > 255 { 255 } else { sum.to_u8() }
+            }
+            _ => {
+                let diff = as_i - bs_i
+                let clamped = if diff < -128 { -128 } else if diff > 127 { 127 } else { diff }
+                (i32_to_u32_bits(clamped) & 0xFF).to_u8()
+            }
         }
         out = v128_set_u8(out, i.to_u8(), r)
+    }
+    out
+}
+
+priv fn simd_i8x16_narrow_i16x8(a: V128Bits, b: V128Bits, signed_out: bool) -> V128Bits {
+    let out = V128Bits { lo: 0, hi: 0 }
+    for i in 0..16 {
+        let h = if i < 8 { v128_get_u16(a, i.to_u8()) } else { v128_get_u16(b, (i - 8).to_u8()) }
+        let s = if h >= 32768 { h.to_i32() - 65536 } else { h.to_i32() }
+        let byte: u8 = if signed_out {
+            let clamped = if s < -128 { -128 } else if s > 127 { 127 } else { s }
+            (i32_to_u32_bits(clamped) & 0xFF).to_u8()
+        } else {
+            if s < 0 { 0 } else if s > 255 { 255 } else { s.to_u8() }
+        }
+        out = v128_set_u8(out, i.to_u8(), byte)
     }
     out
 }

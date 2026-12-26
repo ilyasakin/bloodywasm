@@ -261,11 +261,16 @@ class WasmInWasmSession {
  */
 function probeApiVersion(timeoutMs) {
   const emptyModHex = '0061736d01000000';
-  const res = runNativeSync(
+  const decRes = runNativeSync(
     { wasm_hex: emptyModHex, mode: 'decode', export: '', args: [] },
     timeoutMs,
   );
-  return res.ok === true;
+  if (decRes.ok !== true) return { hasV2Api: false, hasScriptApi: false };
+  const scriptRes = runNativeSync(
+    { mode: 'script', actions: [] },
+    timeoutMs,
+  );
+  return { hasV2Api: true, hasScriptApi: scriptRes.ok === true };
 }
 
 /**
@@ -454,6 +459,7 @@ function buildSessionAction(cmd) {
   if (act.type === 'invoke') {
     return {
       op: 'invoke',
+      module_name: act.module || '',
       export: act.field,
       args: (act.args || []).map(normalizeArgToJsonVal),
     };
@@ -461,6 +467,7 @@ function buildSessionAction(cmd) {
   if (act.type === 'get') {
     return {
       op: 'get_global',
+      module_name: act.module || '',
       export: act.field,
       args: [],
     };
@@ -481,8 +488,10 @@ const HARNESS_ERRORS = new Set([
 const NON_RUNTIME_TRAPS = new Set([
   ...HARNESS_ERRORS,
   'decode_error',
+  'validation_error',
   'invalid',
   'unlinkable',
+  'missing_module',
   'unimplemented',
 ]);
 
@@ -551,16 +560,371 @@ async function runPool(tasks, concurrency) {
   return results;
 }
 
-async function runSpecFile(jsonFile, opts, hasV2Api, wasmCompiled, totalStat, failuresList) {
+async function runSpecFile(jsonFile, opts, apiCaps, wasmCompiled, totalStat, failuresList) {
+  const { hasV2Api, hasScriptApi } = apiCaps;
   const filePath = join(specJsonDir, jsonFile);
   const specName = jsonFile.replace(/\.json$/, '');
   const data = JSON.parse(readFileSync(filePath, 'utf8'));
   const fileStat = makeStats();
   const wasmRunner = opts.parity && wasmCompiled ? new WasmInWasmSession(wasmCompiled) : null;
 
-  // Plan execution units for this file:
-  // - moduleGroups: stateful instances with their ordered actions
-  // - standaloneChecks: assert_malformed, assert_invalid, assert_unlinkable, assert_uninstantiable
+  // Helper to run one request against Native (+ Wasm-in-Wasm if --parity)
+  const executeReq = async (req, label) => {
+    const nativeRes = await runNativeAsync(req, opts.timeoutMs);
+    if (wasmRunner) {
+      const wasmRes = wasmRunner.run(req);
+      fileStat.parityChecked++;
+      totalStat.parityChecked++;
+      if (responsesMatch(nativeRes, wasmRes)) {
+        fileStat.parityMatched++;
+        totalStat.parityMatched++;
+      } else {
+        fileStat.parityMismatches++;
+        totalStat.parityMismatches++;
+        if (failuresList.length < opts.maxFailures) {
+          failuresList.push({
+            file: specName,
+            line: 0,
+            kind: 'parity',
+            detail: `Native !== Wasm-in-Wasm on ${label}\n    native: ${JSON.stringify(nativeRes).slice(0, 220)}\n    wasm:   ${JSON.stringify(wasmRes).slice(0, 220)}`,
+          });
+        }
+      }
+    }
+    return nativeRes;
+  };
+
+  // Multi-module files (register, named modules, cross-module actions) run sequentially
+  // inside ONE shared Store via mode="script".
+  const hasMultiModule = data.commands.some(
+    (c) => c.type === 'register' || (c.action && c.action.module) || (c.type === 'module' && c.name),
+  );
+
+  if (hasScriptApi && hasMultiModule) {
+    // Track which module commands have at least one action targeting them
+    const referencedModuleCmds = new Set();
+    const namedModuleCmdIdx = new Map();
+    let latestModuleCmdIdx = -1;
+    for (let i = 0; i < data.commands.length; i++) {
+      const cmd = data.commands[i];
+      if (cmd.type === 'module' && cmd.module_type === 'binary') {
+        latestModuleCmdIdx = i;
+        if (cmd.name) namedModuleCmdIdx.set(cmd.name, i);
+      } else if (
+        cmd.action &&
+        (cmd.type === 'action' ||
+          cmd.type === 'assert_return' ||
+          cmd.type === 'assert_trap' ||
+          cmd.type === 'assert_exhaustion')
+      ) {
+        const targetIdx = cmd.action.module
+          ? namedModuleCmdIdx.get(cmd.action.module)
+          : latestModuleCmdIdx;
+        if (targetIdx != null && targetIdx >= 0) {
+          referencedModuleCmds.add(targetIdx);
+        }
+      }
+    }
+
+    const scriptActions = [];
+    const scriptEntries = [];
+
+    for (let i = 0; i < data.commands.length; i++) {
+      const cmd = data.commands[i];
+      if (cmd.type === 'register') {
+        scriptActions.push({
+          op: 'register',
+          as_name: cmd.as,
+          module_name: cmd.name || '',
+        });
+        scriptEntries.push({ cmd, cmdIdx: i });
+        continue;
+      }
+      if (cmd.type === 'module') {
+        if (cmd.module_type !== 'binary') {
+          fileStat.skippedText++;
+          totalStat.skippedText++;
+          continue;
+        }
+        const wasmBytes = readFileSync(join(specJsonDir, cmd.filename));
+        scriptActions.push({
+          op: 'instantiate',
+          wasm_hex: toHex(wasmBytes),
+          module_name: cmd.name || '',
+        });
+        scriptEntries.push({
+          cmd,
+          cmdIdx: i,
+          isBareModule: !referencedModuleCmds.has(i),
+        });
+        continue;
+      }
+      if (
+        cmd.type === 'action' ||
+        cmd.type === 'assert_return' ||
+        cmd.type === 'assert_trap' ||
+        cmd.type === 'assert_exhaustion'
+      ) {
+        if (cmd.type === 'assert_trap' && !cmd.action && cmd.filename) {
+          const wasmBytes = readFileSync(join(specJsonDir, cmd.filename));
+          scriptActions.push({
+            op: 'instantiate',
+            wasm_hex: toHex(wasmBytes),
+            module_name: '',
+          });
+          scriptEntries.push({ cmd, cmdIdx: i, isModuleTrap: true });
+          continue;
+        }
+        const sa = buildSessionAction(cmd);
+        if (!sa) {
+          recordOutcome(fileStat, totalStat, cmd.type, 'skipped', null, failuresList, opts.maxFailures);
+          continue;
+        }
+        scriptActions.push(sa);
+        scriptEntries.push({ cmd, cmdIdx: i });
+        continue;
+      }
+      if (
+        cmd.type === 'assert_malformed' ||
+        cmd.type === 'assert_invalid' ||
+        cmd.type === 'assert_unlinkable' ||
+        cmd.type === 'assert_uninstantiable'
+      ) {
+        if (cmd.module_type === 'text') {
+          fileStat.skippedText++;
+          totalStat.skippedText++;
+          continue;
+        }
+        const wasmBytes = readFileSync(join(specJsonDir, cmd.filename));
+        const op =
+          cmd.type === 'assert_malformed'
+            ? 'decode'
+            : cmd.type === 'assert_invalid'
+              ? 'validate'
+              : 'instantiate';
+        scriptActions.push({
+          op,
+          wasm_hex: toHex(wasmBytes),
+          module_name: '',
+        });
+        scriptEntries.push({ cmd, cmdIdx: i });
+        continue;
+      }
+      recordOutcome(fileStat, totalStat, cmd.type, 'skipped', null, failuresList, opts.maxFailures);
+    }
+
+    const res = await executeReq(
+      {
+        mode: 'script',
+        strict_wasm1: opts.strictWasm1,
+        actions: scriptActions,
+        stop_on_trap: false,
+        max_steps: opts.maxSteps,
+      },
+      `${specName} (script, ${scriptActions.length} ops)`,
+    );
+
+    if (!res.ok) {
+      for (const entry of scriptEntries) {
+        const cmd = entry.cmd;
+        if (cmd.type === 'register') continue;
+        if (cmd.type === 'module' && !entry.isBareModule) continue;
+        recordOutcome(
+          fileStat,
+          totalStat,
+          cmd.type,
+          'failed',
+          {
+            file: specName,
+            line: cmd.line,
+            kind: cmd.type,
+            detail: `script failed (${res.trap_kind}): ${res.error}`,
+          },
+          failuresList,
+          opts.maxFailures,
+        );
+      }
+      return { name: specName, stats: fileStat };
+    }
+
+    const actionResults = res.action_results || [];
+    for (let idx = 0; idx < scriptEntries.length; idx++) {
+      const entry = scriptEntries[idx];
+      const cmd = entry.cmd;
+      const aRes = actionResults[idx];
+      if (!aRes) {
+        recordOutcome(
+          fileStat,
+          totalStat,
+          cmd.type,
+          'failed',
+          {
+            file: specName,
+            line: cmd.line,
+            kind: cmd.type,
+            detail: `missing action_results[${idx}]`,
+          },
+          failuresList,
+          opts.maxFailures,
+        );
+        continue;
+      }
+
+      if (cmd.type === 'register') {
+        if (!aRes.ok) {
+          recordOutcome(
+            fileStat,
+            totalStat,
+            'register',
+            'failed',
+            {
+              file: specName,
+              line: cmd.line,
+              kind: 'register',
+              detail: `register "${cmd.as}" failed (${aRes.trap_kind}): ${aRes.error}`,
+            },
+            failuresList,
+            opts.maxFailures,
+          );
+        }
+        continue;
+      }
+
+      if (cmd.type === 'module') {
+        if (aRes.ok) {
+          if (entry.isBareModule) {
+            recordOutcome(fileStat, totalStat, 'module', 'passed', null, failuresList, opts.maxFailures);
+          }
+        } else {
+          recordOutcome(
+            fileStat,
+            totalStat,
+            'module',
+            'failed',
+            {
+              file: specName,
+              line: cmd.line,
+              kind: 'module',
+              detail: `${cmd.filename}: instantiation failed (${aRes.trap_kind}): ${aRes.error}`,
+            },
+            failuresList,
+            opts.maxFailures,
+          );
+        }
+        continue;
+      }
+
+      if (cmd.type === 'assert_malformed') {
+        if (!aRes.ok && !HARNESS_ERRORS.has(aRes.trap_kind)) {
+          recordOutcome(fileStat, totalStat, cmd.type, 'passed', null, failuresList, opts.maxFailures);
+        } else {
+          recordOutcome(
+            fileStat,
+            totalStat,
+            cmd.type,
+            'failed',
+            {
+              file: specName,
+              line: cmd.line,
+              kind: cmd.type,
+              detail: `${cmd.filename}: expected decode error "${cmd.text || ''}", got ${JSON.stringify(aRes).slice(0, 200)}`,
+            },
+            failuresList,
+            opts.maxFailures,
+          );
+        }
+        continue;
+      }
+
+      if (cmd.type === 'assert_invalid') {
+        if (!aRes.ok && !HARNESS_ERRORS.has(aRes.trap_kind)) {
+          recordOutcome(fileStat, totalStat, cmd.type, 'passed', null, failuresList, opts.maxFailures);
+        } else {
+          recordOutcome(
+            fileStat,
+            totalStat,
+            cmd.type,
+            'failed',
+            {
+              file: specName,
+              line: cmd.line,
+              kind: cmd.type,
+              detail: `${cmd.filename}: expected validation error "${cmd.text || ''}", got ${JSON.stringify(aRes).slice(0, 200)}`,
+            },
+            failuresList,
+            opts.maxFailures,
+          );
+        }
+        continue;
+      }
+
+      if (cmd.type === 'assert_unlinkable') {
+        if (!aRes.ok && aRes.trap_kind === 'unlinkable') {
+          recordOutcome(fileStat, totalStat, cmd.type, 'passed', null, failuresList, opts.maxFailures);
+        } else {
+          recordOutcome(
+            fileStat,
+            totalStat,
+            cmd.type,
+            'failed',
+            {
+              file: specName,
+              line: cmd.line,
+              kind: cmd.type,
+              detail: `${cmd.filename}: expected unlinkable "${cmd.text || ''}", got ok=${aRes.ok} trap=${aRes.trap_kind} err=${aRes.error}`,
+            },
+            failuresList,
+            opts.maxFailures,
+          );
+        }
+        continue;
+      }
+
+      if (cmd.type === 'assert_uninstantiable' || entry.isModuleTrap) {
+        if (!aRes.ok && !NON_RUNTIME_TRAPS.has(aRes.trap_kind)) {
+          recordOutcome(fileStat, totalStat, cmd.type, 'passed', null, failuresList, opts.maxFailures);
+        } else {
+          recordOutcome(
+            fileStat,
+            totalStat,
+            cmd.type,
+            'failed',
+            {
+              file: specName,
+              line: cmd.line,
+              kind: cmd.type,
+              detail: `${cmd.filename}: expected instantiation trap "${cmd.text || ''}", got ok=${aRes.ok} trap=${aRes.trap_kind} err=${aRes.error}`,
+            },
+            failuresList,
+            opts.maxFailures,
+          );
+        }
+        continue;
+      }
+
+      const chk = checkActionOutcome(cmd, aRes);
+      recordOutcome(
+        fileStat,
+        totalStat,
+        cmd.type,
+        chk.ok ? 'passed' : 'failed',
+        chk.ok
+          ? null
+          : {
+              file: specName,
+              line: cmd.line,
+              kind: cmd.type,
+              detail: `${cmd.action?.module ? cmd.action.module + '.' : ''}${cmd.action?.field || ''}: ${chk.detail}`,
+            },
+        failuresList,
+        opts.maxFailures,
+      );
+    }
+
+    return { name: specName, stats: fileStat };
+  }
+
+  // Single-module files: group per module instance + standalone decode/validate/unlinkable checks
   const moduleGroups = [];
   const namedGroups = new Map();
   let currentGroup = null;
@@ -604,7 +968,6 @@ async function runSpecFile(jsonFile, opts, hasV2Api, wasmCompiled, totalStat, fa
       cmd.type === 'assert_trap' ||
       cmd.type === 'assert_exhaustion'
     ) {
-      // Handle module-level assert_trap (if a spec file ever has filename without action)
       if (cmd.type === 'assert_trap' && !cmd.action && cmd.filename) {
         standaloneChecks.push(cmd);
         continue;
@@ -642,35 +1005,8 @@ async function runSpecFile(jsonFile, opts, hasV2Api, wasmCompiled, totalStat, fa
       continue;
     }
 
-    // Any unknown future command type -> skip gracefully
     recordOutcome(fileStat, totalStat, cmd.type, 'skipped', null, failuresList, opts.maxFailures);
   }
-
-  // Helper to run one request against Native (+ Wasm-in-Wasm if --parity)
-  const executeReq = async (req, label) => {
-    const nativeRes = await runNativeAsync(req, opts.timeoutMs);
-    if (wasmRunner) {
-      const wasmRes = wasmRunner.run(req);
-      fileStat.parityChecked++;
-      totalStat.parityChecked++;
-      if (responsesMatch(nativeRes, wasmRes)) {
-        fileStat.parityMatched++;
-        totalStat.parityMatched++;
-      } else {
-        fileStat.parityMismatches++;
-        totalStat.parityMismatches++;
-        if (failuresList.length < opts.maxFailures) {
-          failuresList.push({
-            file: specName,
-            line: 0,
-            kind: 'parity',
-            detail: `Native !== Wasm-in-Wasm on ${label}\n    native: ${JSON.stringify(nativeRes).slice(0, 220)}\n    wasm:   ${JSON.stringify(wasmRes).slice(0, 220)}`,
-          });
-        }
-      }
-    }
-    return nativeRes;
-  };
 
   // Build tasks for standalone checks
   const tasks = [];
@@ -1102,8 +1438,8 @@ async function main() {
 
   const metaPath = join(specJsonDir, '_meta.json');
   const meta = existsSync(metaPath) ? JSON.parse(readFileSync(metaPath, 'utf8')) : null;
-  const hasV2Api = probeApiVersion(opts.timeoutMs);
-  if (!hasV2Api) {
+  const apiCaps = probeApiVersion(opts.timeoutMs);
+  if (!apiCaps.hasV2Api) {
     console.warn(
       'NOTE: dist/bloodywasm is on baseline v1 API (no mode: decode/validate/session yet); running in legacy fallback mode.',
     );
@@ -1129,7 +1465,7 @@ async function main() {
   const t0 = performance.now();
 
   for (const jf of jsonFiles) {
-    const fr = await runSpecFile(jf, opts, hasV2Api, wasmCompiled, totalStat, failuresList);
+    const fr = await runSpecFile(jf, opts, apiCaps, wasmCompiled, totalStat, failuresList);
     fileResults.push(fr);
     if (opts.verbose) {
       const s = fr.stats;
@@ -1180,7 +1516,8 @@ async function main() {
         `  WASM-IN-WASM ${totalStat.parityMatched}/${totalStat.parityChecked} matched (${totalStat.parityMismatches} mismatches)`,
       );
     }
-    console.log(`  ELAPSED      ${(durationMs / 1000).toFixed(2)}s (API=${hasV2Api ? 'v2' : 'v1-legacy'})`);
+    const apiLabel = apiCaps.hasScriptApi ? 'v3-script' : apiCaps.hasV2Api ? 'v2' : 'v1-legacy';
+    console.log(`  ELAPSED      ${(durationMs / 1000).toFixed(2)}s (API=${apiLabel})`);
 
     if (failuresList.length > 0) {
       console.log(`\n--- First ${failuresList.length} Failure(s) ---`);
@@ -1197,9 +1534,10 @@ async function main() {
   }
 
   if (opts.jsonReport) {
+    const apiLabel = apiCaps.hasScriptApi ? 'v3-script' : apiCaps.hasV2Api ? 'v2' : 'v1-legacy';
     const report = {
       meta,
-      api_version: hasV2Api ? 'v2' : 'v1-legacy',
+      api_version: apiLabel,
       elapsed_ms: Math.round(durationMs),
       total: {
         passed: totalStat.passed,
