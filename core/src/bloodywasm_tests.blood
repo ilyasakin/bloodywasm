@@ -321,3 +321,196 @@ test "run_json accepts reserved wasi config schema" {
     let resp_str = run_json(raw)
     assert resp_str.contains("\"ok\":true")
 }
+
+test "proportional fuel bounds memory.fill without mutating memory" {
+    // (module (memory (export "memory") 1 1)
+    //   (func (export "fill_mem") (param i32 i32 i32)
+    //     local.get 0 local.get 1 local.get 2 memory.fill 0))
+    let hex = "0061736d0100000001070160037f7f7f0003020100050401010101071502066d656d6f727902000866696c6c5f6d656d00000a0d010b00200020012002fc0b000b"
+    let r = run(RunRequest {
+        wasm_hex: hex
+        mode: "session"
+        max_steps: 200
+        stop_on_trap: false
+        actions: [
+            // 64 KiB fill needs 65536 / 64 = 1024 fuel > 200 -> traps out_of_fuel BEFORE writing
+            SessionAction {
+                op: "invoke"
+                export: "fill_mem"
+                args: [
+                    JsonVal { kind: "i32", value: "0" }
+                    JsonVal { kind: "i32", value: "170" }
+                    JsonVal { kind: "i32", value: "65536" }
+                ]
+            }
+            // Memory must remain zeroed (no partial writes)
+            SessionAction { op: "mem_read_hex", addr: 0, len: 4 }
+            // Out-of-bounds check still takes precedence over fuel
+            SessionAction {
+                op: "invoke"
+                export: "fill_mem"
+                args: [
+                    JsonVal { kind: "i32", value: "0" }
+                    JsonVal { kind: "i32", value: "170" }
+                    JsonVal { kind: "i32", value: "100000" }
+                ]
+            }
+            // Small fill (64 bytes = 1 extra fuel) succeeds under 200 steps
+            SessionAction {
+                op: "invoke"
+                export: "fill_mem"
+                args: [
+                    JsonVal { kind: "i32", value: "0" }
+                    JsonVal { kind: "i32", value: "187" }
+                    JsonVal { kind: "i32", value: "64" }
+                ]
+            }
+            SessionAction { op: "mem_read_hex", addr: 0, len: 4 }
+        ]
+    })
+    assert r.ok
+    assert r.action_results.len() == 5
+    assert !r.action_results[0].ok
+    assert r.action_results[0].trap_kind == "out_of_fuel"
+    assert r.action_results[1].ok
+    assert r.action_results[1].data_hex == "00000000"
+    assert !r.action_results[2].ok
+    assert r.action_results[2].trap_kind == "out_of_bounds_memory"
+    assert r.action_results[3].ok
+    assert r.action_results[4].ok
+    assert r.action_results[4].data_hex == "bbbbbbbb"
+}
+
+test "proportional fuel bounds memory.copy without mutating memory" {
+    // (module (memory (export "memory") 1 1)
+    //   (func (export "copy_mem") (param i32 i32 i32)
+    //     local.get 0 local.get 1 local.get 2 memory.copy 0 0))
+    let hex = "0061736d0100000001070160037f7f7f0003020100050401010101071502066d656d6f7279020008636f70795f6d656d00000a0e010c00200020012002fc0a00000b"
+    let r = run(RunRequest {
+        wasm_hex: hex
+        mode: "session"
+        max_steps: 200
+        stop_on_trap: false
+        actions: [
+            SessionAction { op: "mem_write_hex", addr: 0, data_hex: "deadbeef" }
+            // 32 KiB copy needs 32768 / 64 = 512 fuel > 200 -> traps out_of_fuel BEFORE copying
+            SessionAction {
+                op: "invoke"
+                export: "copy_mem"
+                args: [
+                    JsonVal { kind: "i32", value: "32768" }
+                    JsonVal { kind: "i32", value: "0" }
+                    JsonVal { kind: "i32", value: "32768" }
+                ]
+            }
+            // Destination must remain untouched
+            SessionAction { op: "mem_read_hex", addr: 32768, len: 4 }
+            // Out-of-bounds copy still traps out_of_bounds_memory
+            SessionAction {
+                op: "invoke"
+                export: "copy_mem"
+                args: [
+                    JsonVal { kind: "i32", value: "32768" }
+                    JsonVal { kind: "i32", value: "0" }
+                    JsonVal { kind: "i32", value: "40000" }
+                ]
+            }
+            // Small 4-byte copy succeeds
+            SessionAction {
+                op: "invoke"
+                export: "copy_mem"
+                args: [
+                    JsonVal { kind: "i32", value: "32768" }
+                    JsonVal { kind: "i32", value: "0" }
+                    JsonVal { kind: "i32", value: "4" }
+                ]
+            }
+            SessionAction { op: "mem_read_hex", addr: 32768, len: 4 }
+        ]
+    })
+    assert r.ok
+    assert r.action_results.len() == 6
+    assert r.action_results[0].ok
+    assert !r.action_results[1].ok
+    assert r.action_results[1].trap_kind == "out_of_fuel"
+    assert r.action_results[2].ok
+    assert r.action_results[2].data_hex == "00000000"
+    assert !r.action_results[3].ok
+    assert r.action_results[3].trap_kind == "out_of_bounds_memory"
+    assert r.action_results[4].ok
+    assert r.action_results[5].ok
+    assert r.action_results[5].data_hex == "deadbeef"
+}
+
+test "proportional fuel bounds memory.grow while preserving -1 past max" {
+    // (module (memory (export "memory") 1 16)
+    //   (func (export "grow_mem") (param i32) (result i32) local.get 0 memory.grow 0)
+    //   (func (export "mem_size") (result i32) memory.size 0))
+    let hex = "0061736d01000000010a0260017f017f6000017f0303020001050401010110072003066d656d6f727902000867726f775f6d656d0000086d656d5f73697a6500010a0d020600200040000b04003f000b"
+    let r = run(RunRequest {
+        wasm_hex: hex.clone()
+        mode: "session"
+        max_steps: 500
+        stop_on_trap: false
+        actions: [
+            // Growing by 10 pages requires 10 * 1024 = 10240 fuel > 500 -> traps out_of_fuel BEFORE allocating
+            SessionAction {
+                op: "invoke"
+                export: "grow_mem"
+                args: [JsonVal { kind: "i32", value: "10" }]
+            }
+            // Memory must still be 1 page
+            SessionAction { op: "invoke", export: "mem_size" }
+            // Growing by 0xFFFF_FFFF (-1) exceeds max_pages -> MUST return -1 without trapping
+            SessionAction {
+                op: "invoke"
+                export: "grow_mem"
+                args: [JsonVal { kind: "i32", value: "-1" }]
+            }
+            // Growing by 20 exceeds max_pages (16) -> MUST return -1 without trapping
+            SessionAction {
+                op: "invoke"
+                export: "grow_mem"
+                args: [JsonVal { kind: "i32", value: "20" }]
+            }
+            // Growing by 0 succeeds without extra fuel
+            SessionAction {
+                op: "invoke"
+                export: "grow_mem"
+                args: [JsonVal { kind: "i32", value: "0" }]
+            }
+        ]
+    })
+    assert r.ok
+    assert r.action_results.len() == 5
+    assert !r.action_results[0].ok
+    assert r.action_results[0].trap_kind == "out_of_fuel"
+    assert r.action_results[1].ok
+    assert r.action_results[1].results[0].value == "1"
+    assert r.action_results[2].ok
+    assert r.action_results[2].results[0].value == "-1"
+    assert r.action_results[3].ok
+    assert r.action_results[3].results[0].value == "-1"
+    assert r.action_results[4].ok
+    assert r.action_results[4].results[0].value == "1"
+
+    // With sufficient fuel (2000 >= 1024), growing by 1 page succeeds
+    let r2 = run(RunRequest {
+        wasm_hex: hex
+        mode: "session"
+        max_steps: 2000
+        actions: [
+            SessionAction {
+                op: "invoke"
+                export: "grow_mem"
+                args: [JsonVal { kind: "i32", value: "1" }]
+            }
+            SessionAction { op: "invoke", export: "mem_size" }
+        ]
+    })
+    assert r2.ok
+    assert r2.action_results[0].ok
+    assert r2.action_results[0].results[0].value == "1"
+    assert r2.action_results[1].ok
+    assert r2.action_results[1].results[0].value == "2"
+}

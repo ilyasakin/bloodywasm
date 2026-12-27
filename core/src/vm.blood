@@ -47,6 +47,20 @@ priv fn require_cur_mem0(mem0: Option<u64>) -> u64 fails { Trap } {
     m_addr
 }
 
+priv fn charge_extra_fuel(mut store: Store, call_start_steps: u64, extra: u64) -> () fails { Trap } {
+    if extra == 0 {
+        return ()
+    }
+    if store.max_steps > 0 {
+        let elapsed = store.steps - call_start_steps
+        if elapsed >= store.max_steps || extra > store.max_steps - elapsed {
+            store.steps = call_start_steps + store.max_steps + 1
+            fail Trap { kind: "out_of_fuel", message: "execution step limit exceeded" }
+        }
+    }
+    store.steps += extra
+}
+
 priv fn resolve_wasi_mem_addr(store: Store, caller_inst_idx: u32) -> Option<u64> {
     let idx = caller_inst_idx.to_u64()
     if idx >= store.instances.len() {
@@ -572,6 +586,13 @@ pub fn Store.call_func_addr(
                 Op.MemoryGrow { .. } => {
                     let delta = i32_to_u32_bits(pop_i32(mut stack)?)
                     let m_addr = require_cur_mem0(cur_mem0)?
+                    let new_pages = store.memories[m_addr].mem.pages.to_u64() + delta.to_u64()
+                    let can_grow = delta > 0
+                        && new_pages <= store.memories[m_addr].mem.max_pages.to_u64()
+                        && new_pages <= MAX_HOST_PAGES.to_u64()
+                    if can_grow {
+                        charge_extra_fuel(mut store, call_start_steps, delta.to_u64() * 1024)?
+                    }
                     stack.push(Val.I32 { v: store.memories[m_addr].mem.grow(delta) })
                     cur_pc += 1
                 }
@@ -800,6 +821,7 @@ pub fn Store.call_func_addr(
                         fail Trap { kind: "out_of_bounds_memory", message: "out of bounds memory access" }
                     }
                     store.memories[m_addr].mem.check_range(d, n)?
+                    charge_extra_fuel(mut store, call_start_steps, n / 64)?
                     if n > 0 {
                         if store.instances[cur_inst_idx].data_segments[di] is .Some(b) {
                             let bytes_copy = b.clone()
@@ -822,6 +844,9 @@ pub fn Store.call_func_addr(
                     let src = i32_to_u32_bits(pop_i32(mut stack)?)
                     let d = i32_to_u32_bits(pop_i32(mut stack)?)
                     let m_addr = require_cur_mem0(cur_mem0)?
+                    store.memories[m_addr].mem.check_range(d.to_u64(), n.to_u64())?
+                    store.memories[m_addr].mem.check_range(src.to_u64(), n.to_u64())?
+                    charge_extra_fuel(mut store, call_start_steps, n.to_u64() / 64)?
                     store.memories[m_addr].mem.copy_within(d, src, n)?
                     cur_pc += 1
                 }
@@ -830,6 +855,8 @@ pub fn Store.call_func_addr(
                     let val = (i32_to_u32_bits(pop_i32(mut stack)?) & 0xFF).to_u8()
                     let d = i32_to_u32_bits(pop_i32(mut stack)?)
                     let m_addr = require_cur_mem0(cur_mem0)?
+                    store.memories[m_addr].mem.check_range(d.to_u64(), n.to_u64())?
+                    charge_extra_fuel(mut store, call_start_steps, n.to_u64() / 64)?
                     store.memories[m_addr].mem.fill(d, val, n)?
                     cur_pc += 1
                 }

@@ -1305,10 +1305,16 @@ function createV8WasiImports(wasiOpts, getMemory) {
   };
 }
 
+function formatTimeoutSec(ms) {
+  const raw = (ms / 1000).toFixed(2);
+  return raw.endsWith('0') ? raw.slice(0, -1) : raw;
+}
+
 /**
  * Isolated classic Web Worker runner for native browser WebAssembly comparison.
- * Enforces a hard watchdog timeout so runaway native Wasm (which has no fuel
- * metering) is terminated cleanly without ever freezing the browser tab.
+ * Enforces a hard watchdog timeout (and supports dynamic deadline tightening)
+ * so runaway native Wasm (which has no fuel metering) is terminated cleanly
+ * without ever freezing the browser tab.
  */
 export class NativeWasmWorkerRunner {
   constructor() {
@@ -1316,6 +1322,10 @@ export class NativeWasmWorkerRunner {
     this._worker = null;
     this._nextId = 1;
     this._active = null;
+  }
+
+  isActive() {
+    return this._active !== null;
   }
 
   _spawnWorker() {
@@ -1374,6 +1384,30 @@ export class NativeWasmWorkerRunner {
     }
   }
 
+  /**
+   * Dynamically tightens the active native worker's watchdog deadline (measured
+   * from the run's start timestamp `t0`). Never extends an existing deadline.
+   * If `elapsed >= targetMs`, terminates the worker immediately.
+   */
+  tightenDeadline(newDeadlineMsFromStart) {
+    const active = this._active;
+    if (!active) return null;
+    const targetMs = Math.max(50, Math.round(Number(newDeadlineMsFromStart)));
+    if (targetMs >= active.timeoutMs) {
+      return active.timeoutMs;
+    }
+    active.timeoutMs = targetMs;
+    clearTimeout(active.timer);
+    const elapsed = performance.now() - active.t0;
+    const remaining = targetMs - elapsed;
+    if (remaining <= 0) {
+      active.fireTimeout(Math.max(targetMs, Math.round(elapsed)));
+    } else {
+      active.timer = setTimeout(() => active.fireTimeout(targetMs), remaining);
+    }
+    return targetMs;
+  }
+
   abort(reason = 'Cancelled by user') {
     const active = this._active;
     if (!active) return;
@@ -1398,22 +1432,25 @@ export class NativeWasmWorkerRunner {
     const t0 = performance.now();
 
     return new Promise((resolve) => {
-      const timer = setTimeout(() => {
+      const fireTimeout = (effectiveTimeoutMs) => {
         if (!this._active || this._active.id !== id) return;
         this._active = null;
         this._terminateWorker();
-        const sec = (timeoutMs / 1000).toFixed(1);
+        const elapsedMs = performance.now() - t0;
+        const sec = formatTimeoutSec(effectiveTimeoutMs);
         resolve({
           ok: false,
           trap: false,
           timedOut: true,
-          timeoutMs,
-          elapsedMs: performance.now() - t0,
+          timeoutMs: effectiveTimeoutMs,
+          elapsedMs,
           error: `Timed out after ${sec}s — browser Wasm has no fuel metering (worker terminated safely)`,
         });
-      }, timeoutMs);
+      };
 
-      this._active = { id, timer, resolve, t0 };
+      const timer = setTimeout(() => fireTimeout(timeoutMs), timeoutMs);
+
+      this._active = { id, timer, resolve, t0, timeoutMs, fireTimeout };
       worker.postMessage({
         id,
         wasmBytes,
@@ -2106,7 +2143,7 @@ async function bootBrowserApp() {
       state.nativeRunner.abort('Cancelled by user');
     }
     if (
-      prevStage === 'bloody' &&
+      (prevStage === 'parallel' || prevStage === 'bloody') &&
       state.host &&
       typeof state.host.abortActive === 'function'
     ) {
@@ -2115,18 +2152,21 @@ async function bootBrowserApp() {
 
     if (!updateUI) return;
 
-    if (prevStage === 'bloody') {
+    if (prevStage === 'parallel' || prevStage === 'bloody') {
       outcomeCard.className = 'outcome-card is-trap';
       outcomeStatus.textContent = 'Cancelled';
       outcomeTime.textContent = 'cancelled';
-      outcomeBody.textContent = 'Execution cancelled by user (worker restarted cleanly).';
+      outcomeBody.textContent = 'Execution cancelled by user (workers terminated cleanly).';
       bloodyTimeEl.textContent = 'cancelled';
       bloodyResultEl.textContent = 'Cancelled';
       bloodyNoteEl.textContent = 'bloodywasm worker terminated safely';
       v8Card?.classList.remove('is-timeout');
       v8TimeEl.textContent = 'cancelled';
       v8ResultEl.textContent = 'Cancelled';
-      v8NoteEl.textContent = 'Not started';
+      v8NoteEl.textContent =
+        prevStage === 'parallel'
+          ? 'Native browser Wasm worker terminated safely'
+          : 'Not started';
       parityBadge.className = 'badge badge-warn';
       parityBadge.textContent = 'Run Cancelled';
     } else if (prevStage === 'native') {
@@ -2216,11 +2256,11 @@ async function bootBrowserApp() {
     }
   }
 
-  function renderNativeAndParity(v8Res, bloodyRes, wasiOpts) {
+  function renderNativeCard(v8Res, wasiOpts) {
     v8Card?.classList.toggle('is-timeout', Boolean(v8Res?.timedOut));
 
     if (v8Res.timedOut) {
-      const sec = ((v8Res.timeoutMs || 1500) / 1000).toFixed(1);
+      const sec = formatTimeoutSec(v8Res.timeoutMs || 1500);
       v8TimeEl.textContent = `>${sec}s (killed)`;
       v8ResultEl.textContent = `TIMED OUT (${sec}s watchdog)`;
       v8NoteEl.textContent = v8Res.error;
@@ -2244,6 +2284,10 @@ async function bootBrowserApp() {
       v8ResultEl.textContent = 'TRAP (WebAssembly.RuntimeError)';
       v8NoteEl.textContent = v8Res.error || 'Trapped in native browser Wasm';
     }
+  }
+
+  function renderNativeAndParity(v8Res, bloodyRes, wasiOpts) {
+    renderNativeCard(v8Res, wasiOpts);
 
     // Parity badge
     const parity = compareParity(v8Res, bloodyRes, wasiOpts.enabled);
@@ -2262,7 +2306,7 @@ async function bootBrowserApp() {
     }
   }
 
-  // Execution handler
+  // Execution handler (runs bloodywasm.wasm + native browser Wasm workers in parallel)
   async function executeCurrent() {
     if (!state.host || !state.wasmBytes) return;
 
@@ -2309,32 +2353,79 @@ async function bootBrowserApp() {
       : { enabled: false };
 
     const sig = state.inspection?.exportSignatures.get(expName) ?? { params: [], results: [] };
+    const skipReason = state.skipV8Exports.has(expName)
+      ? 'Skipped in native browser Wasm (infinite loop has no fuel metering)'
+      : null;
+    const nativeCeilingMs = 1500;
 
-    setRunningUI(true, 'bloody');
+    setRunningUI(true, skipReason ? 'bloody' : 'parallel');
     v8Card?.classList.remove('is-timeout');
     outcomeCard.className = 'outcome-card is-running';
-    outcomeStatus.textContent = 'Running in bloodywasm.wasm worker…';
+    outcomeStatus.textContent = skipReason
+      ? 'Running in bloodywasm.wasm worker…'
+      : 'Running bloodywasm.wasm & native Wasm in parallel…';
     outcomeTime.textContent = 'running…';
     parityBadge.className = 'badge badge-running';
     parityBadge.textContent = 'Running…';
     bloodyTimeEl.textContent = 'running…';
     bloodyResultEl.textContent = 'Executing…';
     bloodyNoteEl.textContent = 'Isolated worker · 10.0s watchdog';
-    v8TimeEl.textContent = 'waiting…';
-    v8ResultEl.textContent = 'Pending…';
-    v8NoteEl.textContent = 'Waiting for bloodywasm.wasm';
 
-    // 1. Run inside bloodywasm.wasm (off the main UI thread!)
+    if (skipReason) {
+      v8TimeEl.textContent = 'skipped';
+      v8ResultEl.textContent = 'Not executed in native Wasm';
+      v8NoteEl.textContent = skipReason;
+    } else {
+      v8TimeEl.textContent = 'running…';
+      v8ResultEl.textContent = 'Running in isolated worker…';
+      v8NoteEl.textContent = `Parallel worker · ${formatTimeoutSec(nativeCeilingMs)}s watchdog ceiling`;
+    }
+
+    // Launch BOTH bloodywasm.wasm worker and native-worker.js in parallel at t=0
+    let bloodyDone = false;
+    let v8Settled = false;
+    let v8ResImmediate = null;
+
+    const bloodyPromise = state.host.isWorker
+      ? state.host.run(wasmBytes, expName, encodedArgs, {
+          strictWasm1: strictCheck.checked,
+          maxSteps,
+          wasi: wasiOpts,
+          timeoutMs: 10_000,
+        })
+      : Promise.resolve().then(() =>
+          state.host.run(wasmBytes, expName, encodedArgs, {
+            strictWasm1: strictCheck.checked,
+            maxSteps,
+            wasi: wasiOpts,
+            timeoutMs: 10_000,
+          })
+        );
+
+    const v8Promise = runInBrowserV8(wasmBytes, expName, encodedArgs, sig, {
+      wasi: wasiOpts,
+      skipReason,
+      timeoutMs: nativeCeilingMs,
+      runner: state.nativeRunner,
+    }).then((res) => {
+      v8Settled = true;
+      v8ResImmediate = res;
+      if (runId === state.activeRunId && !res?.cancelled && !bloodyDone) {
+        renderNativeCard(res, wasiOpts);
+      }
+      return res;
+    });
+
+    // 1. Await bloodywasm.wasm and render immediately when ready
     let bloodyRes;
     try {
-      bloodyRes = await state.host.run(wasmBytes, expName, encodedArgs, {
-        strictWasm1: strictCheck.checked,
-        maxSteps,
-        wasi: wasiOpts,
-        timeoutMs: 10_000,
-      });
+      bloodyRes = await bloodyPromise;
     } catch (err) {
+      bloodyDone = true;
       if (runId !== state.activeRunId) return;
+      if (state.nativeRunner) {
+        state.nativeRunner.abort('bloodywasm worker error');
+      }
       setRunningUI(false, 'idle');
       outcomeCard.className = 'outcome-card is-trap';
       outcomeStatus.textContent = 'Worker Error';
@@ -2345,39 +2436,53 @@ async function bootBrowserApp() {
       return;
     }
 
+    bloodyDone = true;
     if (runId !== state.activeRunId || bloodyRes?.cancelled) return;
 
-    // Immediately show bloodywasm's result so UI feels instantaneous even if
-    // native browser Wasm hits the watchdog on runaway inputs like fib(203).
     renderBloodyResult(bloodyRes, maxSteps, wasiOpts);
 
-    // 2. Run inside isolated native browser WebAssembly worker for live parity
-    let skipReason = null;
-    if (state.skipV8Exports.has(expName)) {
-      skipReason = 'Skipped in native browser Wasm (infinite loop has no fuel metering)';
-    } else if (bloodyRes.timedOut) {
-      skipReason = 'Skipped in native browser Wasm (bloodywasm worker timed out)';
+    // 2. If native browser Wasm already finished in parallel, render parity immediately!
+    if (v8Settled) {
+      if (v8ResImmediate?.cancelled) return;
+      renderNativeAndParity(v8ResImmediate, bloodyRes, wasiOpts);
+      setRunningUI(false, 'idle');
+      return;
     }
 
-    const nativeTimeoutMs =
-      bloodyRes.trapKind === 'out_of_fuel' && maxSteps >= 200_000 ? 1000 : 1500;
+    // 3. Native worker is still running: handle bloodywasm timeout or tighten watchdog on out_of_fuel
+    if (bloodyRes.timedOut) {
+      if (state.nativeRunner) {
+        state.nativeRunner.abort('bloodywasm worker timed out');
+      }
+      renderNativeAndParity(
+        {
+          skipped: true,
+          reason: 'Skipped in native browser Wasm (bloodywasm worker timed out)',
+        },
+        bloodyRes,
+        wasiOpts
+      );
+      setRunningUI(false, 'idle');
+      return;
+    }
 
-    if (!skipReason) {
-      setRunningUI(true, 'native');
-      v8TimeEl.textContent = 'running…';
-      v8ResultEl.textContent = 'Running in isolated worker…';
-      v8NoteEl.textContent = `Watchdog armed (${(nativeTimeoutMs / 1000).toFixed(1)}s limit — tab stays responsive)`;
+    setRunningUI(true, 'native');
+    if (bloodyRes.trapKind === 'out_of_fuel' && state.nativeRunner) {
+      const bloodyElapsedMs = Math.max(0, Number(bloodyRes.elapsedMs || 0));
+      const tightDeadlineMs = Math.min(500, Math.max(250, Math.ceil(bloodyElapsedMs * 2)));
+      state.nativeRunner.tightenDeadline(tightDeadlineMs);
+      if (state.nativeRunner.isActive()) {
+        const sec = formatTimeoutSec(tightDeadlineMs);
+        v8NoteEl.textContent = `Adaptive watchdog tightened (${sec}s limit — tab stays responsive)`;
+        parityBadge.className = 'badge badge-running';
+        parityBadge.textContent = 'Checking native Wasm…';
+      }
+    } else {
       parityBadge.className = 'badge badge-running';
       parityBadge.textContent = 'Checking native Wasm…';
     }
 
-    const v8Res = await runInBrowserV8(wasmBytes, expName, encodedArgs, sig, {
-      wasi: wasiOpts,
-      skipReason,
-      timeoutMs: nativeTimeoutMs,
-      runner: state.nativeRunner,
-    });
-
+    const v8Res = await v8Promise;
     if (runId !== state.activeRunId || v8Res?.cancelled) return;
 
     renderNativeAndParity(v8Res, bloodyRes, wasiOpts);
