@@ -1,6 +1,6 @@
 {
   "name": "bloodywasm",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Zero-dependency TypeScript/ESM SDK for bloodywasm — a pure-Blood, zero-import WebAssembly runtime compiled to Wasm.",
   "author": "İlyas Akın <ashnwor@gmail.com>",
   "homepage": "https://ilyasakin.dev/bloodywasm/",
