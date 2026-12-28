@@ -1,8 +1,13 @@
 ![bloodywasm](docs/assets/bloodywasm-banner.png)
 
 [![Live Demo](https://img.shields.io/badge/Live%20Demo-ilyasakin.dev%2Fbloodywasm-e5192e?style=for-the-badge)](https://ilyasakin.dev/bloodywasm/)
+[![Mirror](https://img.shields.io/badge/Mirror-bloodywasm.bloodpkgs.org-991b1b?style=for-the-badge)](https://bloodywasm.bloodpkgs.org/)
+[![npm](https://img.shields.io/npm/v/bloodywasm?style=for-the-badge&logo=npm&color=cb3837)](https://www.npmjs.com/package/bloodywasm)
+[![PyPI](https://img.shields.io/pypi/v/bloodywasm?style=for-the-badge&logo=pypi&logoColor=white&color=3775a9)](https://pypi.org/project/bloodywasm/)
+[![NuGet](https://img.shields.io/nuget/v/BloodyWasm?style=for-the-badge&logo=nuget&color=004880)](https://www.nuget.org/packages/BloodyWasm)
+[![Homebrew](https://img.shields.io/badge/Homebrew-ilyasakin%2Ftap%2Fbloodywasm-fbb040?style=for-the-badge&logo=homebrew&logoColor=white)](https://github.com/ilyasakin/homebrew-tap)
 
-> **Try it live in your browser:** **[ilyasakin.dev/bloodywasm](https://ilyasakin.dev/bloodywasm/)** — Interactive zero-dependency **Wasm-in-Wasm & WASI-in-Wasm playground** running `bloodywasm.wasm` (0 imports) side-by-side against browser V8 with live fuel metering and drag-and-drop `.wasm` execution.
+> **Try it live in your browser:** **[ilyasakin.dev/bloodywasm](https://ilyasakin.dev/bloodywasm/)** · **[bloodywasm.bloodpkgs.org](https://bloodywasm.bloodpkgs.org/)** — Interactive zero-dependency **Wasm-in-Wasm & WASI-in-Wasm playground** running `bloodywasm.wasm` (0 imports) side-by-side against browser V8 with live fuel metering and drag-and-drop `.wasm` execution.
 
 # bloodywasm v1.0.0
 
