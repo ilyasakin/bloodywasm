@@ -14,7 +14,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  BLOOD_VERSION: v0.0.23
+  BLOOD_VERSION: v0.0.25
   WASM_TOOLS_VERSION: 1.264.0
 
 jobs:
@@ -74,10 +74,10 @@ jobs:
           case "$RUNNER_OS-$RUNNER_ARCH" in
             Linux-X64)
               PLATFORM="linux-x86_64"
-              EXPECTED="22bc7b4896607dfc0d69dab91db54416b94367b81646e77d12054f682866ec9a" ;;
+              EXPECTED="0c5e90877eda2a174500dbe02f37b35b0c5e771a7e60919b3eb42cb517fd7e84" ;;
             macOS-ARM64)
               PLATFORM="macos-arm64"
-              EXPECTED="f211878a859e2c230a952092a10b07979783afc18d68ab321f4ea927c3e34355" ;;
+              EXPECTED="d480f13c805a11a829297fd5dcc9cb0cef71fbcbbacae87725dd3edaabdbe566" ;;
             *)
               echo "Unsupported runner: $RUNNER_OS-$RUNNER_ARCH" >&2
               exit 1 ;;
