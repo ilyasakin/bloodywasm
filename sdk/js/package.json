@@ -2,6 +2,19 @@
   "name": "bloodywasm",
   "version": "1.0.0",
   "description": "Zero-dependency TypeScript/ESM SDK for bloodywasm — a pure-Blood, zero-import WebAssembly runtime compiled to Wasm.",
+  "author": "İlyas Akın <ashnwor@gmail.com>",
+  "homepage": "https://ilyasakin.dev/bloodywasm/",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/ilyasakin/bloodywasm.git",
+    "directory": "sdk/js"
+  },
+  "bugs": {
+    "url": "https://github.com/ilyasakin/bloodywasm/issues"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
   "type": "module",
   "main": "./index.mjs",
   "types": "./index.d.ts",
@@ -10,14 +23,19 @@
       "types": "./index.d.ts",
       "import": "./index.mjs",
       "default": "./index.mjs"
-    }
+    },
+    "./bloodywasm.wasm": "./bloodywasm.wasm"
   },
   "files": [
     "index.mjs",
     "index.d.ts",
+    "bloodywasm.wasm",
     "README.md"
   ],
   "scripts": {
+    "stage-wasm": "node -e \"const fs=require('node:fs');const src=['../../web/bloodywasm.wasm','../../dist/bloodywasm.wasm'].find(f=>fs.existsSync(f));if(!src)throw new Error('bloodywasm.wasm not found; build with ./scripts/build.sh --release');fs.copyFileSync(src,'bloodywasm.wasm');\"",
+    "prepack": "npm run stage-wasm",
+    "postpack": "node -e \"const fs=require('node:fs');try{fs.unlinkSync('bloodywasm.wasm')}catch{}\"",
     "test": "node ./test.mjs"
   },
   "engines": {

@@ -1,0 +1,41 @@
+[build-system]
+requires = ["hatchling>=1.21.0"]
+build-backend = "hatchling.build"
+
+[project]
+name = "bloodywasm"
+version = "1.0.0"
+description = "Pure-Blood WebAssembly 1.0 + WASI Preview 1 interpreter with deterministic instruction fuel metering, bundled as a zero-import Wasm-in-Wasm module via Wasmtime."
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.10"
+authors = [
+  { name = "İlyas Akın", email = "ashnwor@gmail.com" },
+]
+keywords = ["bloodywasm", "wasm", "webassembly", "wasm-in-wasm", "wasi", "sandbox", "fuel", "interpreter"]
+classifiers = [
+  "Development Status :: 5 - Production/Stable",
+  "Intended Audience :: Developers",
+  "License :: OSI Approved :: MIT License",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.10",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Topic :: Security",
+  "Topic :: Software Development :: Interpreters",
+]
+dependencies = [
+  "wasmtime>=22.0.0",
+]
+
+[project.urls]
+Homepage = "https://ilyasakin.dev/bloodywasm/"
+Repository = "https://github.com/ilyasakin/bloodywasm"
+Issues = "https://github.com/ilyasakin/bloodywasm/issues"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/bloodywasm"]
+
+[tool.hatch.build.targets.wheel.force-include]
+"../../web/bloodywasm.wasm" = "bloodywasm/bloodywasm.wasm"

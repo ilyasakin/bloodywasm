@@ -6,18 +6,16 @@ Works in **Node 20+/24+**, **browsers**, **Deno**, and **Bun**.
 
 ## Quick Start
 
-First build `dist/bloodywasm.wasm` from the repo root:
-
 ```sh
-./scripts/build.sh --release
+npm i bloodywasm
 ```
 
-Then import and run guest WebAssembly modules:
+Import and run guest WebAssembly modules:
 
 ```js
-import { BloodyWasm, Val } from './sdk/js/index.mjs';
+import { BloodyWasm, Val } from 'bloodywasm';
 
-// Auto-locates ../../dist/bloodywasm.wasm in Node; pass Uint8Array or URL in browsers
+// Auto-loads the bundled zero-import bloodywasm.wasm; pass Uint8Array or URL to override
 const runtime = await BloodyWasm.load();
 
 // Validate a guest Wasm binary

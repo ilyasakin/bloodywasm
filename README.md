@@ -22,6 +22,17 @@ A **pure Blood (`caps: []`) WebAssembly 1.0 + WASI Preview 1 runtime** (plus bul
 
 ---
 
+## Install
+
+| Ecosystem | Command | Package |
+|---|---|---|
+| **JavaScript / TypeScript (npm)** | `npm i bloodywasm` | [`bloodywasm`](sdk/js/) (zero-import Wasm bundled) |
+| **Python (PyPI)** | `pip install bloodywasm` | [`bloodywasm`](sdk/python/) (`wasmtime` + zero-import Wasm) |
+| **.NET / C# (NuGet)** | `dotnet add package BloodyWasm` | [`BloodyWasm`](sdk/dotnet/) (`net6.0` + `Wasmtime` embedded Wasm) |
+| **Native CLI (Homebrew)** | `brew install ilyasakin/tap/bloodywasm` | Native `bloodywasm` CLI binary |
+
+---
+
 ## Why `bloodywasm`?
 
 > **Honest framing:** In a browser, `bloodywasm.wasm` is **not** trying to beat V8 on raw throughput — it is a zero-import, instruction-metered **sandbox and showcase**. As a native binary, C ABI library, or deterministic Wasm-in-Wasm host, `bloodywasm` occupies the **`wasmi`** niche with a stronger compiler-enforced security boundary.
@@ -149,14 +160,18 @@ sh ./cabi/run_smoke.sh
 
 ---
 
-## JavaScript / TypeScript ESM SDK (`sdk/js/`)
+## JavaScript / TypeScript ESM SDK (`bloodywasm`, `sdk/js/`)
+
+```sh
+npm i bloodywasm
+```
 
 Zero external npm dependencies, complete `index.d.ts` definitions, automatic linear memory buffer resizing, and lossless IEEE-754 `DataView` value helpers (`Val`):
 
 ```js
-import { BloodyWasm, Val } from './sdk/js/index.mjs';
+import { BloodyWasm, Val } from 'bloodywasm';
 
-const runtime = await BloodyWasm.load(); // auto-loads dist/bloodywasm.wasm, verifies 0 imports
+const runtime = await BloodyWasm.load(); // auto-loads bundled bloodywasm.wasm, verifies 0 imports
 
 // 1. Validate & run a guest module
 const check = runtime.validate(guestBytes, { strictWasm1: true });
@@ -176,6 +191,34 @@ console.log(wasiRes.stdoutText, wasiRes.exitCode);
 ```
 
 See [`sdk/js/README.md`](sdk/js/README.md) for full API docs.
+
+### Python SDK (`bloodywasm`, `sdk/python/`)
+
+```sh
+pip install bloodywasm
+```
+
+```python
+from bloodywasm import BloodyWasmRuntime, Val
+
+with BloodyWasmRuntime() as rt:
+    res = rt.run(guest_bytes, "add", [Val.i32(20), Val.i32(22)], max_steps=1_000_000)
+    print(res.results[0].value)  # 42
+```
+
+### .NET / C# SDK (`BloodyWasm`, `sdk/dotnet/`)
+
+```sh
+dotnet add package BloodyWasm
+```
+
+```csharp
+using BloodyWasm;
+
+using var rt = new BloodyWasmRuntime();
+var res = rt.Run(guestBytes, "add", new[] { WasmVal.I32(20), WasmVal.I32(22) }, maxSteps: 1_000_000);
+Console.WriteLine(res.Results[0].AsInt32()); // 42
+```
 
 ---
 

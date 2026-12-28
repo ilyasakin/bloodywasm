@@ -470,16 +470,30 @@ async function loadWasmSource(source) {
     Boolean(process.versions && process.versions.node);
 
   if (source === undefined || source === null) {
-    const defaultUrl = new URL('../../dist/bloodywasm.wasm', import.meta.url);
+    const candidates = [
+      new URL('./bloodywasm.wasm', import.meta.url),
+      new URL('../../dist/bloodywasm.wasm', import.meta.url),
+      new URL('../../web/bloodywasm.wasm', import.meta.url),
+    ];
     if (isNode) {
+      const { existsSync } = await import('node:fs');
       const { readFile } = await import('node:fs/promises');
       const { fileURLToPath } = await import('node:url');
-      return new Uint8Array(await readFile(fileURLToPath(defaultUrl)));
+      for (const candidate of candidates) {
+        const fsPath = fileURLToPath(candidate);
+        if (existsSync(fsPath)) {
+          return new Uint8Array(await readFile(fsPath));
+        }
+      }
+      throw new BloodyWasmError(
+        `Could not locate bloodywasm.wasm (checked ${candidates.map((u) => fileURLToPath(u)).join(', ')})`
+      );
     }
     if (typeof fetch === 'function') {
-      const resp = await fetch(defaultUrl);
+      const bundledUrl = candidates[0];
+      const resp = await fetch(bundledUrl);
       if (!resp.ok) {
-        throw new BloodyWasmError(`Failed to fetch ${defaultUrl}: HTTP ${resp.status}`);
+        throw new BloodyWasmError(`Failed to fetch ${bundledUrl}: HTTP ${resp.status}`);
       }
       return new Uint8Array(await resp.arrayBuffer());
     }
