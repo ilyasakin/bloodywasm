@@ -11,6 +11,8 @@
 
 # bloodywasm v1.0.0
 
+[![BloodPkg](https://bloodpkg.org/badge/ilyasakin/bloodywasm.svg)](https://bloodpkg.org/pkg/ilyasakin/bloodywasm/)
+
 A **pure Blood (`caps: []`) WebAssembly 1.0 + WASI Preview 1 runtime** (plus bulk memory & `v128` SIMD extensions) with **zero `unsafe` blocks** and compile-time proven **zero host syscalls** — compiling from one codebase into:
 
 - **Native CLI (`dist/bloodywasm`)** — drop-in `run` / `validate` / `inspect` runtime with `--dir`, `--env`, `--invoke`, and deterministic `--fuel` metering
