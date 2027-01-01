@@ -6,12 +6,12 @@
 ## Goal
 Build **`bloodywasm`**: a **pure Blood (`caps: []`, zero `unsafe`) WebAssembly 1.0/2.0 runtime** compiling to both **native binaries (`dist/bloodywasm`)** and **WebAssembly (`dist/bloodywasm.wasm` — Wasm-in-Wasm inception!)**, verified 1:1 against **Node 24 V8 `WebAssembly`** and the official **`WebAssembly/spec`** core test suite — culminating in running **`bloodkit.wasm`** inside `bloodywasm`!
 
-## Environment & Blood v0.0.25 Ground Truth
-- Blood `0.0.25` is installed at `/Users/ilyasakin/.blood/bin/blood`.
+## Environment & Blood v0.0.30 Ground Truth
+- Blood `0.0.30` is installed at `/Users/ilyasakin/.blood/bin/blood`.
 - **Mandatory reading before writing Blood code:**
-  - `/Users/ilyasakin/.blood/toolchains/v0.0.25/share/skill/SKILL.md`
+  - `/Users/ilyasakin/.blood/toolchains/v0.0.30/share/skill/SKILL.md`
   - `blood guide language`, `blood guide effects`, `blood guide std`, `blood guide testing`
-- Key Blood v0.0.25 rules:
+- Key Blood v0.0.30 rules:
   - `self` is a reserved keyword — name method receivers `c: Cursor`, `m: LinearMemory`, `inst: Instance`.
   - Use `@overflow(wrap)` for Wasm wrapping integer arithmetic (Blood traps on overflow by default!).
   - Core package `core/package.blood` MUST stay `caps: []` with zero `std.Unsafe`.
@@ -43,4 +43,4 @@ node parity/run.mjs  # 3-way parity: V8 WebAssembly == Native == Wasm-in-Wasm
    - Add host import wiring + minimal WASI preview1 (`fd_write`, `args_get`, `proc_exit`) AND a demo executing `../bloodkit/dist/bloodkit.wasm` directly inside `bloodywasm`!
 
 ## Ready-to-Paste `/swarm` Prompt
-> Read `HANDOFF.md` and `/Users/ilyasakin/.blood/toolchains/v0.0.25/share/skill/SKILL.md`. Coordinate a swarm to expand `bloodywasm` into a spec-tested Wasm 1.0 runtime in pure Blood (`caps: []`, zero `unsafe`): finish full i32/i64/f32/f64 ops, tables/`call_indirect`/`br_table`, static validator, wire the official `WebAssembly/spec` core test suite (tracking pass % in README), keep 100% Native == Wasm-in-Wasm parity, and add an inception integration test that runs `../bloodkit/dist/bloodkit.wasm` inside `bloodywasm`. Keep `git config user.email` as `ashnwor@gmail.com`.
+> Read `HANDOFF.md` and `/Users/ilyasakin/.blood/toolchains/v0.0.30/share/skill/SKILL.md`. Coordinate a swarm to expand `bloodywasm` into a spec-tested Wasm 1.0 runtime in pure Blood (`caps: []`, zero `unsafe`): finish full i32/i64/f32/f64 ops, tables/`call_indirect`/`br_table`, static validator, wire the official `WebAssembly/spec` core test suite (tracking pass % in README), keep 100% Native == Wasm-in-Wasm parity, and add an inception integration test that runs `../bloodkit/dist/bloodkit.wasm` inside `bloodywasm`. Keep `git config user.email` as `ashnwor@gmail.com`.

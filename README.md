@@ -46,7 +46,7 @@ A **pure Blood (`caps: []`) WebAssembly 1.0 + WASI Preview 1 runtime** (plus bul
 |---|---|---|
 | **Untrusted AI Agent & Multi-Tenant Plugin Sandboxes** | JIT runtimes carry 100k+ LoC of `unsafe` C++/Rust + `mmap`/`mprotect` (`W^X`) codegen — a recurring source of sandbox-escape CVEs. | **`caps: []` + zero `unsafe` in `core/` and `wasm/`.** The Blood compiler itself mathematically forbids host filesystem, network, clock, and env syscalls across the entire VM core. |
 | **Instruction-Level Fuel Metering & Deterministic Replay** | Browser `WebAssembly.instantiate` has **no fuel metering** — an untrusted `while (true) {}` hangs the thread/Worker until killed. | **Exact per-instruction `--fuel` / `maxSteps` limits** plus 100% deterministic in-memory virtual **WASI Preview 1** (VFS, clocks, PRNG, stdio) — ideal for online judges, browser coding playgrounds, rule engines, and lockstep replays. |
-| **No-JIT / W^X-Restricted Environments** | iOS, consoles, embedded targets, and hardened `seccomp`/SELinux containers forbid `MAP_JIT` / RWX executable memory. | **Pure interpreter with zero dynamic codegen** — embeds cleanly as a ~408 KiB C11 shared library (`libbloodywasm.{dylib,so}` + `bloodywasm.h`) or a 519 KiB (`105 KiB` brotli) zero-import `.wasm` module. |
+| **No-JIT / W^X-Restricted Environments** | iOS, consoles, embedded targets, and hardened `seccomp`/SELinux containers forbid `MAP_JIT` / RWX executable memory. | **Pure interpreter with zero dynamic codegen** — embeds cleanly as a ~344 KiB C11 shared library (`libbloodywasm.{dylib,so}` + `bloodywasm.h`) or a 419 KiB (`90 KiB` brotli) zero-import `.wasm` module. |
 | **Native Plugin Host for the Blood Ecosystem** | [Blood](https://blood-lang.org) is a new systems language with no native Wasm runtime. | First **100.0% W3C WebAssembly 1.0 + WASI** pure-Blood runtime — embed Rust, C, Zig, Go, or AssemblyScript plugins inside any Blood application. |
 | **Auditable, Zero-Dependency Wasm³ Reference** | Production JITs are opaque black boxes to inspect or step through. | Single self-contained pure-Blood codebase capable of running real-world guests (`bloodkit.wasm` Bash, `blooddoom.wasm` DOOM E1M1) with byte-exact parity inside both Native and Wasm-in-Wasm. |
 
@@ -83,21 +83,21 @@ A **pure Blood (`caps: []`) WebAssembly 1.0 + WASI Preview 1 runtime** (plus bul
 
 ## Release Binary Sizes
 
-Built with `./scripts/build.sh --release --emit-c` (`blood build --release --opt z --lto full` on macOS arm64, Blood v0.0.25):
+Built with `./scripts/build.sh --release --emit-c` (`blood build --release --opt z --lto full` on macOS arm64, Blood v0.0.30):
 
 <!-- RELEASE_SIZES_START -->
 | Artifact | Raw | `gzip -9` | `brotli -Z` | Notes |
 |---|---:|---:|---:|---|
-| `dist/bloodywasm` | 535,031 B (522.5 KiB) | 290,535 B (283.7 KiB) | 239,046 B (233.4 KiB) | Native CLI binary |
-| `dist/bloodywasm.wasm` | 531,542 B (519.1 KiB) | 142,445 B (139.1 KiB) | 107,490 B (105.0 KiB) | **0 imports**, pure Wasm-in-Wasm |
-| `dist/libbloodywasm.dylib` | 418,048 B (408.2 KiB) | 217,629 B (212.5 KiB) | 179,810 B (175.6 KiB) | Native C ABI shared library (+ `dist/bloodywasm.h`) |
+| `dist/bloodywasm` | 452,279 B (441.7 KiB) | 251,408 B (245.5 KiB) | 207,778 B (202.9 KiB) | Native CLI binary |
+| `dist/bloodywasm.wasm` | 428,950 B (418.9 KiB) | 115,747 B (113.0 KiB) | 92,430 B (90.3 KiB) | **0 imports**, pure Wasm-in-Wasm |
+| `dist/libbloodywasm.dylib` | 351,888 B (343.6 KiB) | 187,257 B (182.9 KiB) | 156,764 B (153.1 KiB) | Native C ABI shared library (+ `dist/bloodywasm.h`) |
 <!-- RELEASE_SIZES_END -->
 
 ---
 
 ## Quickstart & CLI
 
-Requires [Blood](https://blood-lang.org) (`v0.0.25+`), Node 20+ (tested on Node 24), `wasm-ld` (via `scripts/wasm-ld`), and `wasm-tools` (for converting official `WebAssembly/spec` `.wast` suites).
+Requires [Blood](https://blood-lang.org) (`v0.0.30+`), Node 20+ (tested on Node 24), `wasm-ld` (via `scripts/wasm-ld`), and `wasm-tools` (for converting official `WebAssembly/spec` `.wast` suites).
 
 ```sh
 export PATH="$HOME/.blood/bin:$PATH"
