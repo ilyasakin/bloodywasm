@@ -9,7 +9,7 @@
     <PackageId>BloodyWasm</PackageId>
     <Version>1.0.0</Version>
     <Authors>İlyas Akın</Authors>
-    <Description>Pure-Blood WebAssembly 1.0 + WASI Preview 1 interpreter with deterministic instruction fuel metering, embedded as a zero-import Wasm-in-Wasm module via Wasmtime.</Description>
+    <Description>.NET SDK embedding bloodywasm.wasm — a pure-Blood, zero-import WebAssembly 1.0 and WASI Preview 1 runtime with deterministic fuel metering.</Description>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
     <PackageProjectUrl>https://ilyasakin.dev/bloodywasm/</PackageProjectUrl>
     <RepositoryUrl>https://github.com/ilyasakin/bloodywasm.git</RepositoryUrl>

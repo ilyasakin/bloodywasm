@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "bloodywasm"
 version = "1.0.0"
-description = "Pure-Blood WebAssembly 1.0 + WASI Preview 1 interpreter with deterministic instruction fuel metering, bundled as a zero-import Wasm-in-Wasm module via Wasmtime."
+description = "Python SDK bundling bloodywasm.wasm — a pure-Blood, zero-import WebAssembly 1.0 and WASI Preview 1 runtime with deterministic fuel metering."
 readme = "README.md"
 license = { text = "MIT" }
 requires-python = ">=3.10"
